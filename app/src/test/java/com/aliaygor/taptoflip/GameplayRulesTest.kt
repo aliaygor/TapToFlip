@@ -5,10 +5,10 @@ import kotlin.random.Random
 
 class GameplayRulesTest {
     @Test fun learningAndRampAreGentleAndBounded() {
-        assertEquals(1f, GameplayRules.difficulty(25f, 0, GameMode.CLASSIC), 0f)
-        assertTrue(GameplayRules.difficulty(60f, 0, GameMode.CLASSIC) < 1.3f)
+        assertEquals(1f, GameplayRules.difficulty(GameplayRules.LEARNING_SECONDS, 0, GameMode.CLASSIC), 0f)
+        assertTrue(GameplayRules.difficulty(60f, 0, GameMode.CLASSIC) in 1.1f..2.3f)
         var previous = 1f
-        for (second in 26..600) {
+        for (second in (GameplayRules.LEARNING_SECONDS.toInt() + 1)..600) {
             val value = GameplayRules.difficulty(second.toFloat(), 0, GameMode.CLASSIC)
             assertTrue(value >= previous && value - previous < 0.01f)
             previous = value

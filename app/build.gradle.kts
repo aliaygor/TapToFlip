@@ -12,8 +12,8 @@ android {
         applicationId = "com.aliaygor.taptoflip"
         minSdk = 24
         targetSdk = 36
-        versionCode = 10
-        versionName = "1.6"
+        versionCode = 12
+        versionName = "1.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -40,6 +40,7 @@ android {
 
     buildFeatures {
         compose = true
+
     }
 
 }
@@ -75,6 +76,7 @@ dependencies {
 
     // AdMob
     implementation(libs.play.services.ads)
+    implementation("com.google.android.ump:user-messaging-platform:4.0.0")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
     // AdMob otherwise brings Fragment 1.1.0 transitively.
     implementation("androidx.fragment:fragment:1.9.1")

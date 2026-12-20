@@ -7,7 +7,7 @@ object GameplayRules {
     const val START_SPEED = 95f
     const val GRAVITY = 420f
     const val JUMP = -300f
-    const val LEARNING_SECONDS = 25f
+    const val LEARNING_SECONDS = 5f
     const val TIME_ATTACK_SECONDS = 60f
     fun difficulty(seconds: Float, earlyLosses: Int, mode: GameMode): Float {
         val assistance = 1f - earlyLosses.coerceIn(0, 3) * 0.06f

@@ -31,6 +31,7 @@ internal class RewardedContinue(private val activity: ComponentActivity, private
     private var failures = 0
 
     fun load() {
+        if (activity is MainActivity && !activity.adsReady) return
         if (!configured || loading || showing || ad != null || activity.isDestroyed) return
         loading = true
         RewardedAd.load(activity, unitId, AdRequest.Builder().build(), object : RewardedAdLoadCallback() {
@@ -51,6 +52,7 @@ internal class RewardedContinue(private val activity: ComponentActivity, private
     }
 
     fun show(onEarned: () -> Unit = {}, onResult: (Boolean) -> Unit) {
+        if (activity is MainActivity && !activity.adsReady) { onResult(false); return }
         if (showing) return
         val current = ad
         if (current == null || SystemClock.elapsedRealtime() - loadedAt >= 3_600_000L) {

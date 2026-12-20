@@ -115,6 +115,9 @@ import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
 import com.google.android.gms.ads.interstitial.InterstitialAd
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
+import com.google.android.ump.ConsentInformation
+import com.google.android.ump.ConsentRequestParameters
+import com.google.android.ump.UserMessagingPlatform
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -134,6 +137,9 @@ private const val ADMOB_BANNER_AD_UNIT_ID = "ca-app-pub-5287725227601079/1395452
 private const val ADMOB_INTERSTITIAL_AD_UNIT_ID = "ca-app-pub-5287725227601079/3135360764"
 
 class MainActivity : ComponentActivity() {
+    internal var incomingChallenge by mutableStateOf<FriendChallenge?>(null)
+        private set
+    internal fun dismissChallenge() { incomingChallenge = null }
     internal val reviewPrompt by lazy { ReviewPrompt(this) }
     internal val competition by lazy { PlayGamesCompetition(this) }
     internal val rewardedContinue by lazy {
@@ -144,10 +150,16 @@ class MainActivity : ComponentActivity() {
     private var adLoading = false
     private var adFailures = 0
     private var adLoadedAt = 0L
+    internal var adsReady by mutableStateOf(false)
+        private set
+    internal var privacyOptionsRequired by mutableStateOf(false)
+        private set
+    private var adsInitializing = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        incomingChallenge = FriendChallenge.from(intent?.data)
         competition.refresh()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -158,12 +170,53 @@ class MainActivity : ComponentActivity() {
                 GameApp()
             }
         }
-        lifecycleScope.launch {
-            delay(1_600)
-            MobileAds.initialize(this@MainActivity) {
-                runOnUiThread { loadInterstitial(); rewardedContinue.load() }
+        requestAdConsent()
+    }
+
+    private fun requestAdConsent() {
+        val info = UserMessagingPlatform.getConsentInformation(this)
+        info.requestConsentInfoUpdate(this, ConsentRequestParameters.Builder().build(), {
+            UserMessagingPlatform.loadAndShowConsentFormIfRequired(this) {
+                updateAdConsent(info)
+            }
+        }, { error ->
+            android.util.Log.w("TapToFlipAds", "Consent update failed: ${error.message}")
+            updateAdConsent(info)
+        })
+    }
+
+    private fun updateAdConsent(info: ConsentInformation) {
+        privacyOptionsRequired = info.privacyOptionsRequirementStatus ==
+            ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
+        if (!info.canRequestAds()) {
+            adsReady = false
+            interstitialAd = null
+            return
+        }
+        if (adsReady || adsInitializing || isDestroyed) return
+        adsInitializing = true
+        MobileAds.initialize(this) {
+            runOnUiThread {
+                adsInitializing = false
+                if (!isDestroyed && info.canRequestAds()) {
+                    adsReady = true
+                    loadInterstitial()
+                    rewardedContinue.load()
+                }
             }
         }
+    }
+
+    internal fun showPrivacyOptions() {
+        UserMessagingPlatform.showPrivacyOptionsForm(this) {
+            updateAdConsent(UserMessagingPlatform.getConsentInformation(this))
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        FriendChallenge.from(intent.data)?.let { incomingChallenge = it }
     }
 
     override fun onResume() {
@@ -179,7 +232,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loadInterstitial() {
-        if (adLoading || interstitialAd != null || isDestroyed) return
+        if (!adsReady || adLoading || interstitialAd != null || isDestroyed) return
         adLoading = true
         InterstitialAd.load(
             this,
@@ -208,11 +261,12 @@ class MainActivity : ComponentActivity() {
     }
 
     fun showInterstitial(roundSeconds: Float = 30f, onFinished: () -> Unit = {}) {
-        if (roundSeconds < 20f) { onFinished(); return }
+        if (!adsReady) { onFinished(); return }
+        if (roundSeconds < 15f) { onFinished(); return }
         adPolicy.roundCompleted()
         val now = android.os.SystemClock.elapsedRealtime()
         if (!adPolicy.canShow(now)) {
-            android.util.Log.i("TapToFlipAds", "Game over: waiting for 3 rounds or 45-second cooldown")
+            android.util.Log.i("TapToFlipAds", "Game over: waiting for 2 rounds or 30-second cooldown")
             onFinished()
             return
         }
@@ -269,6 +323,10 @@ private fun GameApp() {
     var screen by remember { mutableStateOf(AppScreen.MENU) }
     val context = LocalContext.current
     val progress = remember { PlayerProgress(context) }
+    val challenge = activity?.incomingChallenge
+    LaunchedEffect(challenge) {
+        if (challenge != null) screen = AppScreen.MENU
+    }
     var soundEnabled by remember { mutableStateOf(progress.soundEnabled) }
     val reminders = remember { GameReminders(context) }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
@@ -289,11 +347,13 @@ private fun GameApp() {
                 soundEnabled = soundEnabled,
                 progress = progress,
                 competition = activity?.competition,
+                challenge = challenge,
+                onDismissChallenge = { activity?.dismissChallenge() },
                 onToggleSound = { soundEnabled = it; progress.soundEnabled = it },
                 onStart = { screen = AppScreen.GAME },
                 onHowToPlay = { screen = AppScreen.HOW_TO_PLAY },
                 onRate = { activity?.reviewPrompt?.openStore() },
-                onShare = { shareChallenge(context, progress.modeBest(progress.selectedMode), progress.selectedMode) }
+                onShare = { shareChallenge(context, progress.best, GameMode.CLASSIC, invite = true) }
             )
 
             AppScreen.HOW_TO_PLAY -> HowToPlayScreen(
@@ -303,18 +363,35 @@ private fun GameApp() {
 
             AppScreen.GAME -> GameScreen(
                 soundEnabled = soundEnabled,
+                challenge = challenge,
                 onExitToMenu = { screen = AppScreen.MENU }
             )
         }
     }
 }
 
-private fun shareChallenge(context: Context, score: Int, mode: GameMode) {
+private fun shareChallenge(context: Context, score: Int, mode: GameMode, invite: Boolean = false) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, challengeShareText(score, mode, java.util.Locale.getDefault().language == "tr"))
+        val turkish = java.util.Locale.getDefault().language == "tr"
+        val text = if (invite && score == 0) {
+            if (turkish) "TapToFlip’e gel! Kurbağayı zıplat, engelleri aş ve skorumu geç."
+            else "Join me on TapToFlip! Hop past obstacles and try to beat my score."
+        } else challengeShareText(score, turkish)
+        val challengeLink = if (score > 0 && mode != GameMode.SURVIVAL) "\n${FriendChallenge(mode, score).link()}" else ""
+        putExtra(Intent.EXTRA_TEXT, "$text$challengeLink\nhttps://play.google.com/store/apps/details?id=com.aliaygor.taptoflip")
     }
-    context.startActivity(Intent.createChooser(intent, gameText("Arkadaşına meydan oku", "Challenge a friend")))
+    context.startActivity(Intent.createChooser(intent, if (invite) gameText("Arkadaşını davet et", "Invite a friend")
+        else gameText("Arkadaşına meydan oku", "Challenge a friend")))
+}
+
+private fun challengeShareText(score: Int, isTurkish: Boolean): String {
+    return when {
+        score > 0 && isTurkish -> "Tap to Flip’te en iyi skorum $score. Beni geçebilir misin?"
+        score > 0 -> "My best in Tap to Flip is $score. Can you beat it?"
+        isTurkish -> "Tap to Flip oyna! Dokun, engellerden kaç ve skorunu göster."
+        else -> "Try Tap to Flip! Tap, dodge, and see how far you can go."
+    }
 }
 
 @Composable
@@ -371,7 +448,7 @@ private fun Instruction(number: String, text: String) {
 }
 
 @Composable
-private fun GameScreen(soundEnabled: Boolean, onExitToMenu: () -> Unit) {
+private fun GameScreen(soundEnabled: Boolean, challenge: FriendChallenge? = null, onExitToMenu: () -> Unit) {
     val context = LocalContext.current
     val activity = LocalActivity.current as? MainActivity
     val preferences = remember {
@@ -379,8 +456,8 @@ private fun GameScreen(soundEnabled: Boolean, onExitToMenu: () -> Unit) {
     }
     val progress = remember { PlayerProgress(context) }
     val competition = activity?.competition
-    var rankedOwner by remember { mutableStateOf(competition?.rankedOwner(progress.selectedMode)) }
-    val engine = remember { GameEngine(mode = progress.selectedMode, earlyLosses = progress.earlyLosses, ranked = rankedOwner != null) }
+    var rankedOwner by remember { mutableStateOf(competition?.rankedOwner(GameMode.CLASSIC)) }
+    val engine = remember { GameEngine(mode = GameMode.CLASSIC, earlyLosses = progress.earlyLosses, ranked = rankedOwner != null) }
     val audio = remember { GameAudio() }
     val haptic = LocalHapticFeedback.current
     val frog = rememberFrogBitmap()
@@ -485,8 +562,9 @@ private fun GameScreen(soundEnabled: Boolean, onExitToMenu: () -> Unit) {
     val remaining = kotlin.math.ceil(engine.remainingSeconds).toInt().coerceAtLeast(0)
     val hudStatus = when {
         engine.protectionSeconds > 0f -> gameText("Kalkan • ${kotlin.math.ceil(engine.protectionSeconds).toInt()} sn", "Shield • ${kotlin.math.ceil(engine.protectionSeconds).toInt()}s")
-        engine.roundAge >= 20f && engine.roundAge < 25f -> gameText("Kenar desteği • ${kotlin.math.ceil(25f - engine.roundAge).toInt()} sn", "Edge support • ${kotlin.math.ceil(25f - engine.roundAge).toInt()}s")
+        engine.roundAge < GameplayRules.LEARNING_SECONDS -> gameText("Kenar desteği • ${kotlin.math.ceil(GameplayRules.LEARNING_SECONDS - engine.roundAge).toInt()} sn", "Edge support • ${kotlin.math.ceil(GameplayRules.LEARNING_SECONDS - engine.roundAge).toInt()}s")
         engine.combo.multiplier > 1 -> gameText("Kombo", "Combo") + " ×${engine.combo.multiplier}"
+        challenge?.mode == engine.mode -> gameText("Meydan okuma", "Challenge") + " ${challenge.score}"
         else -> gameText("Baloncuk", "Bubbles") + " ${engine.bubbleStreak % 5}/5"
     }
     Column(modifier = Modifier.fillMaxSize().background(Ink)) {
@@ -530,7 +608,7 @@ private fun GameScreen(soundEnabled: Boolean, onExitToMenu: () -> Unit) {
 
             if (tutorial) {
                 CenterOverlay(gameText("Nasıl oynanır?", "How to play"), gameText("Dokunarak zıpla, engellerden kaç. Baloncuklar +10 puan!", "Tap to hop. Dodge obstacles. Bubbles give +10 points!")) {
-                    Text(gameText("İlk 25 saniye ekran kenarları seni korur. Sonra kendi ritmini bul!", "Screen edges protect you for the first 25 seconds. Find your rhythm!"), color = Cream)
+                    Text(gameText("İlk 5 saniye ekran kenarları seni korur. Sonra kendi ritmini bul!", "Screen edges protect you for the first 5 seconds. Find your rhythm!"), color = Cream)
                     PrimaryButton(gameText("HAZIRIM", "READY"), { progress.tutorialSeen = true; tutorial = false })
                 }
             } else if (countdown > 0 && engine.state == GameStatus.RUNNING) {
@@ -661,7 +739,7 @@ private fun ScoreBar(
         }
         Row(Modifier.fillMaxWidth().padding(start = 15.dp, end = 15.dp, bottom = 7.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(if (ranked) gameText("SIRALAMALI", "RANKED") else if (timed) gameText("60 SN YARIŞ", "60S RACE") else gameText("SONSUZ KOŞU", "ENDLESS"),
+            Text(if (ranked) gameText("SIRALAMALI", "RANKED") else gameText("OYUN", "GAME"),
                 modifier = Modifier.weight(1f), color = if (timed) timeColor else Lime,
                 fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = .6.sp)
             Text(status, modifier = Modifier.weight(1f), color = Cream.copy(alpha = .75f), fontSize = 11.sp, textAlign = TextAlign.End)
@@ -762,10 +840,7 @@ private fun GameplayCanvas(engine: GameEngine, frameClock: IntState, style: Frog
         engine.platforms.forEach { obstacle ->
             when (obstacle.type) {
                 ObstacleType.GRASS -> drawGrassPlatform(obstacle)
-                ObstacleType.BIRD -> drawBirdObstacle(obstacle, engine.roundAge)
-                ObstacleType.BEE -> drawBeeObstacle(obstacle, engine.roundAge)
-                ObstacleType.BAT -> drawBatObstacle(obstacle, engine.roundAge)
-                ObstacleType.FIREFLY -> drawFireflyObstacle(obstacle, engine.roundAge)
+                ObstacleType.SHARD, ObstacleType.RELAY, ObstacleType.MONOLITH, ObstacleType.CORE -> drawRelicObstacle(obstacle, engine.roundAge)
             }
         }
         engine.bubbles.forEach { bubble ->
@@ -968,156 +1043,6 @@ private fun DrawScope.drawGrassPlatform(platform: PlatformState) {
         drawLine(Color(0xFF173F39).copy(alpha = .54f), Offset(notchX, y + lip * 1.13f),
             Offset(notchX + 2.dp.toPx(), y + min(depth, lip * 1.65f)), 1.dp.toPx(), StrokeCap.Round)
     }
-}
-
-private fun DrawScope.drawBirdObstacle(bird: PlatformState, roundAge: Float) {
-    if (bird.x + bird.width < 0f || bird.x > size.width) {
-        return
-    }
-    val flap = sin(roundAge * 12f + bird.id) * bird.height * 0.23f
-    val center = Offset(bird.x + bird.width / 2f, bird.y + bird.height / 2f)
-    val bodyColor = Color(0xFF5B4BC4)
-    val wingColor = Color(0xFF8B7DE5)
-    drawOval(
-        color = bodyColor,
-        topLeft = Offset(bird.x + bird.width * 0.18f, bird.y + bird.height * 0.18f),
-        size = Size(bird.width * 0.66f, bird.height * 0.64f)
-    )
-    val leftWing = Path().apply {
-        moveTo(center.x - bird.width * 0.08f, center.y)
-        quadraticTo(
-            bird.x + bird.width * 0.08f,
-            bird.y - flap,
-            bird.x + bird.width * 0.04f,
-            bird.y + bird.height * 0.12f
-        )
-        quadraticTo(
-            bird.x + bird.width * 0.25f,
-            bird.y + bird.height * 0.35f,
-            center.x - bird.width * 0.08f,
-            center.y
-        )
-        close()
-    }
-    val rightWing = Path().apply {
-        moveTo(center.x + bird.width * 0.08f, center.y)
-        quadraticTo(
-            bird.x + bird.width * 0.92f,
-            bird.y + flap,
-            bird.x + bird.width * 0.96f,
-            bird.y + bird.height * 0.12f
-        )
-        quadraticTo(
-            bird.x + bird.width * 0.75f,
-            bird.y + bird.height * 0.35f,
-            center.x + bird.width * 0.08f,
-            center.y
-        )
-        close()
-    }
-    drawPath(leftWing, wingColor)
-    drawPath(rightWing, wingColor)
-    drawCircle(Color.White, bird.height * 0.12f, center + Offset(bird.width * 0.18f, -bird.height * 0.12f))
-    drawCircle(Ink, bird.height * 0.055f, center + Offset(bird.width * 0.2f, -bird.height * 0.12f))
-    val beak = Path().apply {
-        moveTo(bird.x + bird.width * 0.84f, center.y)
-        lineTo(bird.x + bird.width, center.y + bird.height * 0.1f)
-        lineTo(bird.x + bird.width * 0.84f, center.y + bird.height * 0.18f)
-        close()
-    }
-    drawPath(beak, Color(0xFFFFC857))
-}
-
-private fun DrawScope.drawBeeObstacle(bee: PlatformState, roundAge: Float) {
-    if (bee.x + bee.width < 0f || bee.x > size.width) return
-    val bob = sin(roundAge * 9f + bee.id) * bee.height * 0.08f
-    val center = Offset(bee.x + bee.width / 2f, bee.y + bee.height / 2f + bob)
-    val wingLift = sin(roundAge * 22f + bee.id) * bee.height * 0.12f
-    drawOval(
-        Color.White.copy(alpha = 0.78f),
-        center - Offset(bee.width * 0.28f, bee.height * 0.48f + wingLift),
-        Size(bee.width * 0.32f, bee.height * 0.46f)
-    )
-    drawOval(
-        Color.White.copy(alpha = 0.78f),
-        center + Offset(bee.width * 0.02f, -bee.height * 0.48f - wingLift),
-        Size(bee.width * 0.32f, bee.height * 0.46f)
-    )
-    drawOval(
-        Color(0xFFFFC928),
-        center - Offset(bee.width * 0.34f, bee.height * 0.24f),
-        Size(bee.width * 0.68f, bee.height * 0.48f)
-    )
-    repeat(3) { stripe ->
-        drawLine(
-            Ink,
-            Offset(center.x - bee.width * 0.14f + stripe * bee.width * 0.14f, center.y - bee.height * 0.2f),
-            Offset(center.x - bee.width * 0.14f + stripe * bee.width * 0.14f, center.y + bee.height * 0.2f),
-            bee.width * 0.06f,
-            StrokeCap.Round
-        )
-    }
-    drawCircle(Ink, bee.height * 0.055f, center + Offset(bee.width * 0.22f, -bee.height * 0.07f))
-}
-
-private fun DrawScope.drawBatObstacle(bat: PlatformState, roundAge: Float) {
-    if (bat.x + bat.width < 0f || bat.x > size.width) return
-    val center = Offset(bat.x + bat.width / 2f, bat.y + bat.height / 2f)
-    val flap = sin(roundAge * 11f + bat.id) * bat.height * 0.28f
-    val wingColor = Color(0xFF513A79)
-    val leftWing = Path().apply {
-        moveTo(center.x, center.y)
-        cubicTo(
-            bat.x + bat.width * 0.3f, bat.y + flap,
-            bat.x + bat.width * 0.08f, bat.y + bat.height * 0.12f,
-            bat.x, bat.y + bat.height * 0.55f
-        )
-        quadraticTo(bat.x + bat.width * 0.24f, bat.y + bat.height * 0.42f, center.x, center.y)
-        close()
-    }
-    val rightWing = Path().apply {
-        moveTo(center.x, center.y)
-        cubicTo(
-            bat.x + bat.width * 0.7f, bat.y - flap,
-            bat.x + bat.width * 0.92f, bat.y + bat.height * 0.12f,
-            bat.x + bat.width, bat.y + bat.height * 0.55f
-        )
-        quadraticTo(bat.x + bat.width * 0.76f, bat.y + bat.height * 0.42f, center.x, center.y)
-        close()
-    }
-    drawPath(leftWing, wingColor)
-    drawPath(rightWing, wingColor)
-    drawOval(
-        Color(0xFF34244F),
-        center - Offset(bat.width * 0.14f, bat.height * 0.28f),
-        Size(bat.width * 0.28f, bat.height * 0.56f)
-    )
-    drawCircle(Color(0xFFFFD166), bat.height * 0.045f, center + Offset(-bat.width * 0.05f, -bat.height * 0.08f))
-    drawCircle(Color(0xFFFFD166), bat.height * 0.045f, center + Offset(bat.width * 0.05f, -bat.height * 0.08f))
-}
-
-private fun DrawScope.drawFireflyObstacle(firefly: PlatformState, roundAge: Float) {
-    if (firefly.x + firefly.width < 0f || firefly.x > size.width) return
-    val pulse = 0.65f + sin(roundAge * 7f + firefly.id) * 0.25f
-    val center = Offset(
-        firefly.x + firefly.width / 2f,
-        firefly.y + firefly.height / 2f + sin(roundAge * 5f + firefly.id) * firefly.height * 0.12f
-    )
-    drawCircle(Color(0xFFFFF176).copy(alpha = 0.12f * pulse), firefly.width * 0.7f, center)
-    drawCircle(Color(0xFFFFE04B).copy(alpha = 0.3f * pulse), firefly.width * 0.45f, center)
-    drawOval(
-        Color(0xFF213A3A),
-        center - Offset(firefly.width * 0.22f, firefly.height * 0.24f),
-        Size(firefly.width * 0.44f, firefly.height * 0.48f)
-    )
-    drawOval(
-        Color(0xFFFFF176),
-        center + Offset(-firefly.width * 0.16f, firefly.height * 0.03f),
-        Size(firefly.width * 0.32f, firefly.height * 0.23f)
-    )
-    val wing = Color(0xFFD8F8FF).copy(alpha = 0.72f)
-    drawOval(wing, center + Offset(-firefly.width * 0.38f, -firefly.height * 0.28f), Size(firefly.width * 0.32f, firefly.height * 0.34f))
-    drawOval(wing, center + Offset(firefly.width * 0.06f, -firefly.height * 0.28f), Size(firefly.width * 0.32f, firefly.height * 0.34f))
 }
 
 @Composable
@@ -1375,8 +1300,8 @@ private fun SoundToggle(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun BannerPanel(activity: MainActivity?) {
-    if (activity == null) return
+internal fun BannerPanel(activity: MainActivity?) {
+    if (activity == null || !activity.adsReady) return
     Box(
         modifier = Modifier.fillMaxWidth().height(58.dp).background(Ink),
         contentAlignment = Alignment.Center
