@@ -208,7 +208,7 @@ class GameEngineTest {
 
         val generated = List(100) { engine.generatedPlatformForTest() }
 
-        assertTrue(generated.any { it.type == ObstacleType.BIRD })
+        assertTrue(generated.any { it.type == ObstacleType.SHARD })
     }
 
     @Test

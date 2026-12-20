@@ -7,7 +7,7 @@ class InterstitialPolicyTest {
     @Test fun firstAdDoesNotRequireTwoMinuteWait() {
         val policy = InterstitialPolicy()
         repeat(2) { policy.roundCompleted() }
-        assertFalse(policy.canShow(10_000))
+        assertTrue(policy.canShow(10_000))
         policy.roundCompleted()
         assertTrue(policy.canShow(12_000))
     }
@@ -24,7 +24,7 @@ class InterstitialPolicyTest {
         policy.shown(10_000)
         assertFalse(policy.canShow(60_000))
         repeat(3) { policy.roundCompleted() }
-        assertFalse(policy.canShow(54_999))
-        assertTrue(policy.canShow(55_000))
+        assertFalse(policy.canShow(39_999))
+        assertTrue(policy.canShow(40_000))
     }
 }

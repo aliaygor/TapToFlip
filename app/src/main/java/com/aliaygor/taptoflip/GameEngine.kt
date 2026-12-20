@@ -6,7 +6,7 @@ import kotlin.math.max
 import kotlin.random.Random
 
 enum class GameStatus { RUNNING, PAUSED, GAME_OVER }
-enum class ObstacleType { GRASS, BIRD, BEE, BAT, FIREFLY }
+enum class ObstacleType { GRASS, SHARD, RELAY, MONOLITH, CORE }
 
 data class PlayerState(
     var x: Float = 0f,
@@ -323,17 +323,17 @@ class GameEngine(
         val type = chooseObstacleType()
         val minWidth = when (type) {
             ObstacleType.GRASS -> (worldWidth * 0.22f).coerceAtLeast(96f)
-            ObstacleType.BIRD -> (worldWidth * 0.14f).coerceAtLeast(72f)
-            ObstacleType.BEE -> (worldWidth * 0.12f).coerceAtLeast(64f)
-            ObstacleType.BAT -> (worldWidth * 0.15f).coerceAtLeast(76f)
-            ObstacleType.FIREFLY -> (worldWidth * 0.11f).coerceAtLeast(58f)
+            ObstacleType.SHARD -> (worldWidth * 0.14f).coerceAtLeast(72f)
+            ObstacleType.RELAY -> (worldWidth * 0.12f).coerceAtLeast(64f)
+            ObstacleType.MONOLITH -> (worldWidth * 0.15f).coerceAtLeast(76f)
+            ObstacleType.CORE -> (worldWidth * 0.11f).coerceAtLeast(58f)
         }
         val maxWidth = when (type) {
             ObstacleType.GRASS -> (worldWidth * 0.39f).coerceAtLeast(minWidth + 24f)
-            ObstacleType.BIRD -> (worldWidth * 0.23f).coerceAtLeast(minWidth + 18f)
-            ObstacleType.BEE -> (worldWidth * 0.19f).coerceAtLeast(minWidth + 16f)
-            ObstacleType.BAT -> (worldWidth * 0.25f).coerceAtLeast(minWidth + 18f)
-            ObstacleType.FIREFLY -> (worldWidth * 0.17f).coerceAtLeast(minWidth + 14f)
+            ObstacleType.SHARD -> (worldWidth * 0.23f).coerceAtLeast(minWidth + 18f)
+            ObstacleType.RELAY -> (worldWidth * 0.19f).coerceAtLeast(minWidth + 16f)
+            ObstacleType.MONOLITH -> (worldWidth * 0.25f).coerceAtLeast(minWidth + 18f)
+            ObstacleType.CORE -> (worldWidth * 0.17f).coerceAtLeast(minWidth + 14f)
         }
         val width = randomRange(minWidth, maxWidth)
 
@@ -346,10 +346,10 @@ class GameEngine(
 
         val height = when (type) {
             ObstacleType.GRASS -> platformHeight()
-            ObstacleType.BIRD -> (player.size * 0.62f).coerceIn(38f, 58f)
-            ObstacleType.BEE -> (player.size * 0.52f).coerceIn(34f, 50f)
-            ObstacleType.BAT -> (player.size * 0.66f).coerceIn(42f, 62f)
-            ObstacleType.FIREFLY -> (player.size * 0.48f).coerceIn(32f, 46f)
+            ObstacleType.SHARD -> (player.size * 0.62f).coerceIn(38f, 58f)
+            ObstacleType.RELAY -> (player.size * 0.52f).coerceIn(34f, 50f)
+            ObstacleType.MONOLITH -> (player.size * 0.66f).coerceIn(42f, 62f)
+            ObstacleType.CORE -> (player.size * 0.48f).coerceIn(32f, 46f)
         }
         val minY = worldHeight * 0.025f
         val maxY = worldHeight - height - worldHeight * 0.025f
@@ -389,10 +389,10 @@ class GameEngine(
 
     private fun chooseObstacleType(): ObstacleType {
         val unlocked = mutableListOf(ObstacleType.GRASS)
-        if (score >= 300) unlocked += ObstacleType.BIRD
-        if (score >= 600) unlocked += ObstacleType.BEE
-        if (score >= 900) unlocked += ObstacleType.BAT
-        if (score >= 1_200) unlocked += ObstacleType.FIREFLY
+        if (score >= 300) unlocked += ObstacleType.SHARD
+        if (score >= 600) unlocked += ObstacleType.RELAY
+        if (score >= 900) unlocked += ObstacleType.MONOLITH
+        if (score >= 1_200) unlocked += ObstacleType.CORE
         if (unlocked.size == 1 || random.nextFloat() < 0.48f) return ObstacleType.GRASS
         return unlocked[random.nextInt(1, unlocked.size)]
     }

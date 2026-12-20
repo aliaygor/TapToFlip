@@ -22,6 +22,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -66,6 +68,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -110,6 +115,9 @@ import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
 import com.google.android.gms.ads.interstitial.InterstitialAd
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
+import com.google.android.ump.ConsentInformation
+import com.google.android.ump.ConsentRequestParameters
+import com.google.android.ump.UserMessagingPlatform
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.max
@@ -117,18 +125,21 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val SkyTop = Color(0xFF70D8FF)
-private val SkyBottom = Color(0xFFD7F5FF)
-private val DeepGreen = Color(0xFF176B3A)
-private val GrassGreen = Color(0xFF65C43B)
-private val Lime = Color(0xFFA9E34B)
-private val Earth = Color(0xFF8D542E)
-private val Cream = Color(0xFFFFF7D6)
-private val Ink = Color(0xFF16324A)
+private val SkyTop = Color(0xFF183E44)
+private val SkyBottom = Color(0xFF456D62)
+private val DeepGreen = Color(0xFF174B43)
+private val GrassGreen = Color(0xFF81B36D)
+private val Lime = Color(0xFFDDF487)
+private val Earth = Color(0xFF285447)
+private val Cream = Color(0xFFF1F9E9)
+private val Ink = Color(0xFF102725)
 private const val ADMOB_BANNER_AD_UNIT_ID = "ca-app-pub-5287725227601079/1395452429"
 private const val ADMOB_INTERSTITIAL_AD_UNIT_ID = "ca-app-pub-5287725227601079/3135360764"
 
 class MainActivity : ComponentActivity() {
+    internal var incomingChallenge by mutableStateOf<FriendChallenge?>(null)
+        private set
+    internal fun dismissChallenge() { incomingChallenge = null }
     internal val reviewPrompt by lazy { ReviewPrompt(this) }
     internal val competition by lazy { PlayGamesCompetition(this) }
     internal val rewardedContinue by lazy {
@@ -139,10 +150,16 @@ class MainActivity : ComponentActivity() {
     private var adLoading = false
     private var adFailures = 0
     private var adLoadedAt = 0L
+    internal var adsReady by mutableStateOf(false)
+        private set
+    internal var privacyOptionsRequired by mutableStateOf(false)
+        private set
+    private var adsInitializing = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        incomingChallenge = FriendChallenge.from(intent?.data)
         competition.refresh()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -153,12 +170,53 @@ class MainActivity : ComponentActivity() {
                 GameApp()
             }
         }
-        lifecycleScope.launch {
-            delay(1_600)
-            MobileAds.initialize(this@MainActivity) {
-                runOnUiThread { loadInterstitial(); rewardedContinue.load() }
+        requestAdConsent()
+    }
+
+    private fun requestAdConsent() {
+        val info = UserMessagingPlatform.getConsentInformation(this)
+        info.requestConsentInfoUpdate(this, ConsentRequestParameters.Builder().build(), {
+            UserMessagingPlatform.loadAndShowConsentFormIfRequired(this) {
+                updateAdConsent(info)
+            }
+        }, { error ->
+            android.util.Log.w("TapToFlipAds", "Consent update failed: ${error.message}")
+            updateAdConsent(info)
+        })
+    }
+
+    private fun updateAdConsent(info: ConsentInformation) {
+        privacyOptionsRequired = info.privacyOptionsRequirementStatus ==
+            ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
+        if (!info.canRequestAds()) {
+            adsReady = false
+            interstitialAd = null
+            return
+        }
+        if (adsReady || adsInitializing || isDestroyed) return
+        adsInitializing = true
+        MobileAds.initialize(this) {
+            runOnUiThread {
+                adsInitializing = false
+                if (!isDestroyed && info.canRequestAds()) {
+                    adsReady = true
+                    loadInterstitial()
+                    rewardedContinue.load()
+                }
             }
         }
+    }
+
+    internal fun showPrivacyOptions() {
+        UserMessagingPlatform.showPrivacyOptionsForm(this) {
+            updateAdConsent(UserMessagingPlatform.getConsentInformation(this))
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        FriendChallenge.from(intent.data)?.let { incomingChallenge = it }
     }
 
     override fun onResume() {
@@ -174,7 +232,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loadInterstitial() {
-        if (adLoading || interstitialAd != null || isDestroyed) return
+        if (!adsReady || adLoading || interstitialAd != null || isDestroyed) return
         adLoading = true
         InterstitialAd.load(
             this,
@@ -203,11 +261,12 @@ class MainActivity : ComponentActivity() {
     }
 
     fun showInterstitial(roundSeconds: Float = 30f, onFinished: () -> Unit = {}) {
-        if (roundSeconds < 20f) { onFinished(); return }
+        if (!adsReady) { onFinished(); return }
+        if (roundSeconds < 15f) { onFinished(); return }
         adPolicy.roundCompleted()
         val now = android.os.SystemClock.elapsedRealtime()
         if (!adPolicy.canShow(now)) {
-            android.util.Log.i("TapToFlipAds", "Game over: waiting for 3 rounds or 45-second cooldown")
+            android.util.Log.i("TapToFlipAds", "Game over: waiting for 2 rounds or 30-second cooldown")
             onFinished()
             return
         }
@@ -264,6 +323,10 @@ private fun GameApp() {
     var screen by remember { mutableStateOf(AppScreen.MENU) }
     val context = LocalContext.current
     val progress = remember { PlayerProgress(context) }
+    val challenge = activity?.incomingChallenge
+    LaunchedEffect(challenge) {
+        if (challenge != null) screen = AppScreen.MENU
+    }
     var soundEnabled by remember { mutableStateOf(progress.soundEnabled) }
     val reminders = remember { GameReminders(context) }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
@@ -277,27 +340,20 @@ private fun GameApp() {
     }
     BackHandler(screen == AppScreen.HOW_TO_PLAY) { screen = AppScreen.MENU }
 
-    Surface(modifier = Modifier.fillMaxSize().background(Color(0xFF0B1721)).safeDrawingPadding(), color = SkyBottom) {
+    Surface(modifier = Modifier.fillMaxSize().background(Color(0xFF0B1721)).safeDrawingPadding(), color = Ink) {
         when (screen) {
             AppScreen.MENU -> HomeScreen(
                 frog = rememberFrogBitmap(),
                 soundEnabled = soundEnabled,
                 progress = progress,
                 competition = activity?.competition,
+                challenge = challenge,
+                onDismissChallenge = { activity?.dismissChallenge() },
                 onToggleSound = { soundEnabled = it; progress.soundEnabled = it },
                 onStart = { screen = AppScreen.GAME },
                 onHowToPlay = { screen = AppScreen.HOW_TO_PLAY },
                 onRate = { activity?.reviewPrompt?.openStore() },
-                onShare = {
-                    val message = if (progress.modeBest(progress.selectedMode) > 0)
-                        "My best is ${progress.modeBest(progress.selectedMode)} in TapToFlip (${if (progress.selectedMode == GameMode.TIME_ATTACK) "60-second race" else "Endless run"}). Can you beat it?"
-                    else "Try Tap to Flip! Tap, dodge, and see how far you can go."
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, "$message https://play.google.com/store/apps/details?id=com.aliaygor.taptoflip")
-                    }
-                    context.startActivity(Intent.createChooser(intent, "Challenge a friend"))
-                }
+                onShare = { shareChallenge(context, progress.best, GameMode.CLASSIC, invite = true) }
             )
 
             AppScreen.HOW_TO_PLAY -> HowToPlayScreen(
@@ -307,9 +363,34 @@ private fun GameApp() {
 
             AppScreen.GAME -> GameScreen(
                 soundEnabled = soundEnabled,
+                challenge = challenge,
                 onExitToMenu = { screen = AppScreen.MENU }
             )
         }
+    }
+}
+
+private fun shareChallenge(context: Context, score: Int, mode: GameMode, invite: Boolean = false) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        val turkish = java.util.Locale.getDefault().language == "tr"
+        val text = if (invite && score == 0) {
+            if (turkish) "TapToFlip’e gel! Kurbağayı zıplat, engelleri aş ve skorumu geç."
+            else "Join me on TapToFlip! Hop past obstacles and try to beat my score."
+        } else challengeShareText(score, turkish)
+        val challengeLink = if (score > 0 && mode != GameMode.SURVIVAL) "\n${FriendChallenge(mode, score).link()}" else ""
+        putExtra(Intent.EXTRA_TEXT, "$text$challengeLink\nhttps://play.google.com/store/apps/details?id=com.aliaygor.taptoflip")
+    }
+    context.startActivity(Intent.createChooser(intent, if (invite) gameText("Arkadaşını davet et", "Invite a friend")
+        else gameText("Arkadaşına meydan oku", "Challenge a friend")))
+}
+
+private fun challengeShareText(score: Int, isTurkish: Boolean): String {
+    return when {
+        score > 0 && isTurkish -> "Tap to Flip’te en iyi skorum $score. Beni geçebilir misin?"
+        score > 0 -> "My best in Tap to Flip is $score. Can you beat it?"
+        isTurkish -> "Tap to Flip oyna! Dokun, engellerden kaç ve skorunu göster."
+        else -> "Try Tap to Flip! Tap, dodge, and see how far you can go."
     }
 }
 
@@ -317,29 +398,29 @@ private fun GameApp() {
 private fun HowToPlayScreen(onPlay: () -> Unit, onBack: () -> Unit) {
     ScenicBackground {
         Card(
-            modifier = Modifier.fillMaxWidth().padding(24.dp),
-            colors = CardDefaults.cardColors(containerColor = Cream.copy(alpha = 0.96f)),
+            modifier = Modifier.align(Alignment.Center).widthIn(max = 460.dp).fillMaxWidth().padding(14.dp),
+            colors = CardDefaults.cardColors(containerColor = Cream),
             shape = RoundedCornerShape(30.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()).padding(26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    "HOW TO PLAY",
+                    gameText("NASIL OYNANIR?", "HOW TO PLAY"),
                     color = DeepGreen,
                     fontSize = 28.sp,
                     fontWeight = FontWeight.Black
                 )
                 Spacer(Modifier.height(20.dp))
-                Instruction("1", "Tap to launch the frog upward.")
-                Instruction("2", "Do not touch any grass platform.")
-                Instruction("3", "Survive longer as the game speeds up.")
+                Instruction("1", gameText("Kurbağayı yukarı zıplatmak için dokun.", "Tap to launch the frog upward."))
+                Instruction("2", gameText("Platformlara ve uçan engellere çarpma.", "Avoid platforms and flying obstacles."))
+                Instruction("3", gameText("Baloncukları topla; oyun hızlandıkça ritmini koru.", "Collect bubbles and keep your rhythm as the game speeds up."))
                 Spacer(Modifier.height(22.dp))
-                PrimaryButton("LET'S HOP", onPlay)
+                PrimaryButton(gameText("ZIPLAYALIM", "LET'S HOP"), onPlay)
                 Spacer(Modifier.height(8.dp))
-                SecondaryButton("BACK", onBack)
+                SecondaryButton(gameText("GERİ", "BACK"), onBack)
             }
         }
     }
@@ -367,7 +448,7 @@ private fun Instruction(number: String, text: String) {
 }
 
 @Composable
-private fun GameScreen(soundEnabled: Boolean, onExitToMenu: () -> Unit) {
+private fun GameScreen(soundEnabled: Boolean, challenge: FriendChallenge? = null, onExitToMenu: () -> Unit) {
     val context = LocalContext.current
     val activity = LocalActivity.current as? MainActivity
     val preferences = remember {
@@ -375,8 +456,8 @@ private fun GameScreen(soundEnabled: Boolean, onExitToMenu: () -> Unit) {
     }
     val progress = remember { PlayerProgress(context) }
     val competition = activity?.competition
-    var rankedOwner by remember { mutableStateOf(competition?.rankedOwner(progress.selectedMode)) }
-    val engine = remember { GameEngine(mode = progress.selectedMode, earlyLosses = progress.earlyLosses, ranked = rankedOwner != null) }
+    var rankedOwner by remember { mutableStateOf(competition?.rankedOwner(GameMode.CLASSIC)) }
+    val engine = remember { GameEngine(mode = GameMode.CLASSIC, earlyLosses = progress.earlyLosses, ranked = rankedOwner != null) }
     val audio = remember { GameAudio() }
     val haptic = LocalHapticFeedback.current
     val frog = rememberFrogBitmap()
@@ -477,34 +558,29 @@ private fun GameScreen(soundEnabled: Boolean, onExitToMenu: () -> Unit) {
 
     // The HUD and goal text must refresh even when this run is below the saved best.
     frameVersion
+    val timed = engine.mode == GameMode.TIME_ATTACK
+    val remaining = kotlin.math.ceil(engine.remainingSeconds).toInt().coerceAtLeast(0)
+    val hudStatus = when {
+        engine.protectionSeconds > 0f -> gameText("Kalkan • ${kotlin.math.ceil(engine.protectionSeconds).toInt()} sn", "Shield • ${kotlin.math.ceil(engine.protectionSeconds).toInt()}s")
+        engine.roundAge < GameplayRules.LEARNING_SECONDS -> gameText("Kenar desteği • ${kotlin.math.ceil(GameplayRules.LEARNING_SECONDS - engine.roundAge).toInt()} sn", "Edge support • ${kotlin.math.ceil(GameplayRules.LEARNING_SECONDS - engine.roundAge).toInt()}s")
+        engine.combo.multiplier > 1 -> gameText("Kombo", "Combo") + " ×${engine.combo.multiplier}"
+        challenge?.mode == engine.mode -> gameText("Meydan okuma", "Challenge") + " ${challenge.score}"
+        else -> gameText("Baloncuk", "Bubbles") + " ${engine.bubbleStreak % 5}/5"
+    }
     Column(modifier = Modifier.fillMaxSize().background(Ink)) {
-        Text(if (engine.ranked && !engine.reviveUsed) gameText("REKABET TURU • Aynı zorluk, dünya sıralaması", "RANKED RUN • Standard difficulty, world rankings")
-            else gameText("MİSAFİR / KİŞİSEL TUR", "GUEST / PERSONAL RUN"),
-            Modifier.fillMaxWidth().background(DeepGreen).padding(4.dp), color = Lime, fontSize = 10.sp, textAlign = TextAlign.Center)
-        ScoreBar(engine.score, highScore, { finishRound(onExitToMenu) }) {
+        ScoreBar(engine.score, highScore, timed, remaining, (engine.score.toFloat() / maxOf(1, dailyTarget)).coerceIn(0f, 1f),
+            engine.ranked && !engine.reviveUsed, hudStatus, { finishRound(onExitToMenu) }) {
             engine.pause()
             frameVersion++
         }
-        androidx.compose.material3.LinearProgressIndicator(
-            progress = { (engine.score.toFloat() / maxOf(1, dailyTarget)).coerceIn(0f, 1f) },
-            modifier = Modifier.fillMaxWidth().height(3.dp),
-            color = Lime, trackColor = DeepGreen
-        )
-        Text(
-            if (engine.mode == GameMode.TIME_ATTACK) "${engine.remainingSeconds.toInt()}s • ${engine.combo.multiplier}x"
-            else if (engine.roundAge >= 20f && engine.roundAge < 25f) gameText("KENAR DESTEĞİ BİTİYOR • ${(25f - engine.roundAge).toInt() + 1}s", "EDGE SUPPORT ENDING • ${(25f - engine.roundAge).toInt() + 1}s")
-            else if (engine.roundAge < 25f) gameText("ALIŞMA SÜRESİ • Dokun ve zıpla", "WARM UP • Tap to hop")
-            else if (engine.combo.multiplier > 1) "COMBO ${engine.combo.multiplier}x • ${engine.combo.streak}"
-            else if (engine.protectionSeconds > 0f) "SHIELD ACTIVE • ${(engine.protectionSeconds + 0.99f).toInt()}s"
-            else if (engine.score > roundBest && roundBest > 0) "Personal best beaten! Keep going."
-            else if (roundBest > 0) "${maxOf(1, roundBest - engine.score + 1)} points to a new personal best"
-            else "First challenge: $dailyTarget points",
-            modifier = Modifier.fillMaxWidth().background(DeepGreen).padding(8.dp),
-            color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp, textAlign = TextAlign.Center,
-            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-        )
-        Text(gameText("Baloncuk serisi", "Bubble streak") + " ${engine.bubbleStreak % 5}/5 • +25",
-            Modifier.fillMaxWidth(), color = Color(0xFFFFE69C), fontSize = 10.sp, textAlign = TextAlign.Center)
+        val jumpIfPlayable: () -> Boolean = {
+            if (engine.state == GameStatus.RUNNING && countdown == 0 && !tutorial) {
+                engine.jump()
+                if (soundEnabled) audio.jump() else haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                frameVersion++
+                true
+            } else false
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -514,18 +590,13 @@ private fun GameScreen(soundEnabled: Boolean, onExitToMenu: () -> Unit) {
                     engine.resize(it.width.toFloat(), it.height.toFloat())
                     frameVersion++
                 }
-                .pointerInput(engine.state, soundEnabled) {
-                    detectTapGestures {
-                        if (engine.state == GameStatus.RUNNING && countdown == 0 && !tutorial) {
-                            engine.jump()
-                            if (soundEnabled) {
-                                audio.jump()
-                            } else {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            }
-                            frameVersion++
-                        }
+                .semantics {
+                    if (engine.state == GameStatus.RUNNING && countdown == 0 && !tutorial) {
+                        onClick(label = gameText("Zıpla", "Hop"), action = jumpIfPlayable)
                     }
+                }
+                .pointerInput(engine.state, soundEnabled, countdown, tutorial) {
+                    detectTapGestures { jumpIfPlayable() }
                 }
         ) {
             frameVersion
@@ -537,11 +608,14 @@ private fun GameScreen(soundEnabled: Boolean, onExitToMenu: () -> Unit) {
 
             if (tutorial) {
                 CenterOverlay(gameText("Nasıl oynanır?", "How to play"), gameText("Dokunarak zıpla, engellerden kaç. Baloncuklar +10 puan!", "Tap to hop. Dodge obstacles. Bubbles give +10 points!")) {
-                    Text(gameText("İlk 25 saniye ekran kenarları seni korur. Sonra kendi ritmini bul!", "Screen edges protect you for the first 25 seconds. Find your rhythm!"), color = Ink)
+                    Text(gameText("İlk 5 saniye ekran kenarları seni korur. Sonra kendi ritmini bul!", "Screen edges protect you for the first 5 seconds. Find your rhythm!"), color = Cream)
                     PrimaryButton(gameText("HAZIRIM", "READY"), { progress.tutorialSeen = true; tutorial = false })
                 }
             } else if (countdown > 0 && engine.state == GameStatus.RUNNING) {
-                Text(countdown.toString(), Modifier.align(Alignment.Center), color = Color.White, fontSize = 72.sp, fontWeight = FontWeight.Black)
+                Box(Modifier.align(Alignment.Center).size(108.dp).background(Ink.copy(alpha = .90f), CircleShape),
+                    contentAlignment = Alignment.Center) {
+                    Text(countdown.toString(), color = Lime, fontSize = 58.sp, fontWeight = FontWeight.Black)
+                }
             }
             if (engine.bonusFeedback > 0f) {
                 Text("+ ${5 * engine.combo.multiplier} • ${engine.combo.multiplier}x", Modifier.align(Alignment.TopCenter).padding(top = 40.dp)
@@ -619,7 +693,10 @@ private fun GameScreen(soundEnabled: Boolean, onExitToMenu: () -> Unit) {
                             frameVersion++
                         }
                     },
-                    onMenu = { finishRound(onExitToMenu) }
+                    onMenu = { finishRound(onExitToMenu) },
+                    onShare = if (engine.score > 0) {
+                        { shareChallenge(context, engine.score, engine.mode) }
+                    } else null
                 )
 
                 GameStatus.RUNNING -> Unit
@@ -631,39 +708,56 @@ private fun GameScreen(soundEnabled: Boolean, onExitToMenu: () -> Unit) {
 
 @Composable
 private fun ScoreBar(
-    score: Int,
-    highScore: Int,
-    onMenu: () -> Unit,
-    onPause: () -> Unit
+    score: Int, highScore: Int, timed: Boolean, remaining: Int,
+    goalProgress: Float, ranked: Boolean, status: String,
+    onMenu: () -> Unit, onPause: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xFF123B32), Ink))).padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        IconButton(
-            onClick = onMenu,
-            modifier = Modifier.background(Color.White.copy(alpha = 0.1f), CircleShape)
+    val timeColor = if (remaining <= 10) Color(0xFFFFA980) else Color(0xFFFFD087)
+    Column(Modifier.fillMaxWidth().background(Color(0xFF112B29))) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("MENU", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            IconButton(onClick = onMenu, modifier = Modifier.size(48.dp)
+                .semantics { contentDescription = gameText("Ana menü", "Main menu") }) {
+                Box(Modifier.size(38.dp).background(Color.White.copy(alpha = .08f), CircleShape),
+                    contentAlignment = Alignment.Center) {
+                    Text("←", color = Cream, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            ScoreChip(gameText("PUAN", "SCORE"), score.toString(), Cream, Modifier.weight(1f))
+            if (timed) ScoreChip(gameText("SÜRE", "TIME"), "${remaining}s", timeColor, Modifier.weight(1f))
+            ScoreChip(gameText("REKOR", "BEST"), highScore.toString(), Lime, Modifier.weight(1f))
+            IconButton(onClick = onPause, modifier = Modifier.size(48.dp)
+                .semantics { contentDescription = gameText("Duraklat", "Pause") }) {
+                Box(Modifier.size(38.dp).background(Color.White.copy(alpha = .08f), CircleShape),
+                    contentAlignment = Alignment.Center) {
+                    Text("Ⅱ", color = Cream, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                }
+            }
         }
-        ScoreChip("SCORE", score.toString(), Color.White)
-        ScoreChip("BEST", highScore.toString(), Lime)
-
-        IconButton(
-            onClick = onPause,
-            modifier = Modifier.background(Color.White.copy(alpha = 0.1f), CircleShape)
-        ) {
-            Text("Ⅱ", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        Row(Modifier.fillMaxWidth().padding(start = 15.dp, end = 15.dp, bottom = 7.dp),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (ranked) gameText("SIRALAMALI", "RANKED") else gameText("OYUN", "GAME"),
+                modifier = Modifier.weight(1f), color = if (timed) timeColor else Lime,
+                fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = .6.sp)
+            Text(status, modifier = Modifier.weight(1f), color = Cream.copy(alpha = .75f), fontSize = 11.sp, textAlign = TextAlign.End)
         }
+        androidx.compose.material3.LinearProgressIndicator(
+            progress = { if (timed) (remaining / 60f).coerceIn(0f, 1f) else goalProgress },
+            modifier = Modifier.fillMaxWidth().height(3.dp),
+            color = if (timed) timeColor else Lime, trackColor = DeepGreen
+        )
     }
 }
 
 @Composable
-private fun ScoreChip(label: String, value: String, color: Color) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, color = Color.White.copy(alpha = 0.58f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-        Text(value, color = color, fontSize = 24.sp, fontWeight = FontWeight.Black)
+private fun ScoreChip(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, color = Cream.copy(alpha = .72f), fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(value, color = color, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 
@@ -725,8 +819,8 @@ private fun BoxScope.TapHint(engine: GameEngine, frameClock: IntState) {
             .padding(horizontal = 16.dp, vertical = 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text("TAP!", color = DeepGreen, fontWeight = FontWeight.Black, fontSize = 18.sp)
-        Text("TO JUMP", color = Ink.copy(alpha = 0.68f), fontWeight = FontWeight.Bold, fontSize = 9.sp)
+        Text(gameText("DOKUN", "TAP!"), color = DeepGreen, fontWeight = FontWeight.Black, fontSize = 18.sp)
+        Text(gameText("ZIPLAMAK İÇİN", "TO JUMP"), color = Ink.copy(alpha = 0.68f), fontWeight = FontWeight.Bold, fontSize = 9.sp)
     }
 }
 
@@ -743,14 +837,10 @@ private fun GameplayCanvas(engine: GameEngine, frameClock: IntState, style: Frog
         drawSky(engine.roundAge)
         drawHills()
         drawRect(Color(0xFF071626).copy(alpha = ((engine.roundAge - 45f) / 90f).coerceIn(0f,1f) * 0.5f))
-        drawClouds(engine.difficulty)
         engine.platforms.forEach { obstacle ->
             when (obstacle.type) {
-                ObstacleType.GRASS -> drawGrassPlatform(obstacle, engine.roundAge)
-                ObstacleType.BIRD -> drawBirdObstacle(obstacle, engine.roundAge)
-                ObstacleType.BEE -> drawBeeObstacle(obstacle, engine.roundAge)
-                ObstacleType.BAT -> drawBatObstacle(obstacle, engine.roundAge)
-                ObstacleType.FIREFLY -> drawFireflyObstacle(obstacle, engine.roundAge)
+                ObstacleType.GRASS -> drawGrassPlatform(obstacle)
+                ObstacleType.SHARD, ObstacleType.RELAY, ObstacleType.MONOLITH, ObstacleType.CORE -> drawRelicObstacle(obstacle, engine.roundAge)
             }
         }
         engine.bubbles.forEach { bubble ->
@@ -882,264 +972,91 @@ private fun DrawScope.drawFrogLimbs(engine: GameEngine, style: FrogStyle) {
 }
 
 private fun DrawScope.drawSky(age: Float = 0f) {
-    val sunset = (age / 60f).coerceIn(0f, 1f)
-    val night = ((age - 60f) / 60f).coerceIn(0f, 1f)
-    val top = lerp(lerp(SkyTop, Color(0xFF775487), sunset), Color(0xFF101D3D), night)
-    val bottom = lerp(lerp(SkyBottom, Color(0xFFFFC791), sunset), Color(0xFF415D80), night)
-    drawRect(Brush.verticalGradient(listOf(top,bottom)))
-    if (night > 0f) {
-        repeat(26) { i ->
-            val x = ((i * 37 + 11) % 101) / 101f * size.width
-            val y = ((i * 23 + 7) % 83) / 100f * size.height * 0.55f
-            drawCircle(Color.White.copy(alpha = night * 0.7f), 1.8f, Offset(x,y))
-        }
-        drawCircle(Color(0xFFFFF1C4).copy(alpha = night), size.width * 0.045f, Offset(size.width * 0.82f, size.height * 0.12f))
+    val twilight = (age / 100f).coerceIn(0f, 1f)
+    val top = lerp(SkyTop, Color(0xFF132641), twilight)
+    val bottom = lerp(SkyBottom, Color(0xFF475D73), twilight)
+    drawRect(Brush.verticalGradient(listOf(top, bottom, Color(0xFF37645F))))
+    val moon = Offset(size.width * .77f, size.height * .20f)
+    val radius = min(size.width, size.height) * .10f
+    drawCircle(Brush.radialGradient(listOf(Color(0xFFD8ECA3).copy(alpha = .22f), Color.Transparent),
+        moon, radius * 2.7f), radius * 2.7f, moon)
+    drawCircle(Color(0xFFDCE6B1).copy(alpha = .68f), radius, moon)
+    repeat(26) { i ->
+        val x = ((i * 37 + 11) % 101) / 101f * size.width
+        val y = ((i * 23 + 7) % 83) / 100f * size.height * .71f
+        drawCircle(Color(0xFFE0F0B3).copy(alpha = .10f + i % 4 * .045f),
+            (1 + i % 3 * .3f).dp.toPx(), Offset(x, y))
     }
 }
 
 private fun DrawScope.drawHills() {
-    val far = Path().apply {
-        moveTo(0f, size.height * 0.72f)
-        quadraticTo(size.width * 0.2f, size.height * 0.5f, size.width * 0.43f, size.height * 0.72f)
-        quadraticTo(size.width * 0.72f, size.height * 0.42f, size.width, size.height * 0.7f)
-        lineTo(size.width, size.height)
-        lineTo(0f, size.height)
-        close()
+    fun hill(level: Float, arc: Float, color: Color) {
+        val h = size.height; val w = size.width
+        val path = Path().apply {
+            moveTo(0f, h * level)
+            cubicTo(w * .16f, h * (level - arc), w * .32f, h * (level - arc), w * .56f, h * level)
+            cubicTo(w * .72f, h * (level + arc * .2f), w * .86f, h * (level - arc * .6f), w, h * (level - arc * .25f))
+            lineTo(w, h); lineTo(0f, h); close()
+        }
+        drawPath(path, color)
     }
-    drawPath(far, Color(0xFF8ED66C).copy(alpha = 0.55f))
-
-    val near = Path().apply {
-        moveTo(0f, size.height * 0.86f)
-        quadraticTo(size.width * 0.28f, size.height * 0.63f, size.width * 0.58f, size.height * 0.86f)
-        quadraticTo(size.width * 0.82f, size.height * 0.68f, size.width, size.height * 0.82f)
-        lineTo(size.width, size.height)
-        lineTo(0f, size.height)
-        close()
+    hill(.61f, .18f, Color(0xFF436E65))
+    hill(.73f, .11f, Color(0xFF32605A))
+    hill(.84f, .10f, Color(0xFF26524D))
+    val water = size.height * .86f
+    drawRect(Brush.verticalGradient(listOf(Color(0xFF345F58), Color(0xFF163936)), startY = water, endY = size.height),
+        Offset(0f, water), Size(size.width, size.height - water))
+    repeat(15) { i ->
+        val x = ((i * 27 + 9) % 100) / 100f * size.width
+        val y = water + (i % 9) * size.height * .015f
+        drawLine(Color(0xFFB3D9BF).copy(alpha = .16f), Offset(x, y), Offset(x + size.width * (.025f + i % 4 * .022f), y),
+            strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
     }
-    drawPath(near, Color(0xFF4DAF62).copy(alpha = 0.45f))
+    repeat(12) { i ->
+        val x = size.width * (if (i < 6) i * .017f else .90f + (i - 6) * .018f)
+        val base = size.height * (.92f + i % 3 * .025f)
+        val sway = if (i < 6) 1 else -1
+        val tip = Offset(x + sway * size.width * .037f, base - size.height * (.035f + i % 4 * .017f))
+        drawLine(Color(0xFF173B35), Offset(x, base), tip, (1.2f + i % 3 * .7f).dp.toPx(), StrokeCap.Round)
+        if (i % 3 == 0) drawCircle(Color(0xFF244B3F), 2.5.dp.toPx(), tip)
+    }
 }
 
-private fun DrawScope.drawClouds(difficulty: Float) {
-    val drift = (difficulty - 1f) * 18f
-    drawCloud(Offset(size.width * 0.14f - drift, size.height * 0.16f), 34f)
-    drawCloud(Offset(size.width * 0.72f - drift * 0.6f, size.height * 0.28f), 28f)
-    drawCloud(Offset(size.width * 0.43f - drift * 0.35f, size.height * 0.08f), 20f, 0.48f)
-    drawCloud(Offset(size.width * 0.91f - drift * 0.8f, size.height * 0.48f), 24f, 0.55f)
-    drawCloud(Offset(size.width * 0.27f - drift * 0.5f, size.height * 0.58f), 17f, 0.38f)
-}
-
-private fun DrawScope.drawCloud(center: Offset, radius: Float, alpha: Float = 0.7f) {
-    val color = Color.White.copy(alpha = alpha)
-    drawCircle(color, radius, center)
-    drawCircle(color, radius * 0.75f, center + Offset(radius, radius * 0.15f))
-    drawCircle(color, radius * 0.62f, center - Offset(radius * 0.85f, -radius * 0.2f))
-    drawRoundRect(
-        color,
-        topLeft = center - Offset(radius * 1.35f, 0f),
-        size = Size(radius * 2.8f, radius * 0.85f),
-        cornerRadius = CornerRadius(radius)
-    )
-}
-
-private fun DrawScope.drawGrassPlatform(platform: PlatformState, roundAge: Float = 0f) {
-    val visibleWidth = min(platform.width, size.width - platform.x)
-    if (visibleWidth <= 0f || platform.x >= size.width) return
-    val topLeft = Offset(platform.x, platform.y)
-    drawRoundRect(
-        color = Earth,
-        topLeft = topLeft,
-        size = Size(platform.width, platform.height),
-        cornerRadius = CornerRadius(12f)
-    )
-    drawRoundRect(
-        brush = Brush.verticalGradient(listOf(Lime, GrassGreen)),
-        topLeft = Offset(platform.x, platform.y - 6f),
-        size = Size(platform.width, 16f),
-        cornerRadius = CornerRadius(10f)
-    )
-    var bladeX = platform.x + 8f
-    var bladeIndex = 0
-    while (bladeX < platform.x + platform.width - 5f) {
-        val sway = sin(roundAge * 3.5f + bladeIndex * 0.8f) * 2.2f
-        drawLine(
-            color = DeepGreen.copy(alpha = 0.7f),
-            start = Offset(bladeX, platform.y + 2f),
-            end = Offset(bladeX + 4f + sway, platform.y - 7f),
-            strokeWidth = 2f
-        )
-        bladeX += 15f
-        bladeIndex++
+private fun DrawScope.drawGrassPlatform(platform: PlatformState) {
+    if (platform.x + platform.width < 0f || platform.x > size.width) return
+    val x = platform.x; val y = platform.y
+    val depth = platform.height
+    val width = platform.width
+    if (depth <= 0f || width <= 0f) return
+    val lip = min(depth * .5f, 10.dp.toPx())
+    val corner = CornerRadius(lip * .5f)
+    drawRoundRect(Color(0xFF183933), Offset(x, y + 2.dp.toPx()), Size(width, depth), corner)
+    drawRoundRect(Brush.verticalGradient(listOf(Color(0xFF41705B), Earth), y, y + depth),
+        Offset(x, y), Size(width, depth), corner)
+    drawRoundRect(Brush.verticalGradient(listOf(Color(0xFFD8E8A1), GrassGreen), y, y + lip),
+        Offset(x, y), Size(width, lip), corner)
+    val spacing = 18.dp.toPx()
+    val start = ((-x) / spacing).toInt().coerceAtLeast(0)
+    val end = min((width / spacing).toInt(), ((size.width - x) / spacing).toInt() + 1)
+    for (i in start until end) {
+        val notchX = x + (i + .5f) * spacing
+        drawLine(Color(0xFF173F39).copy(alpha = .54f), Offset(notchX, y + lip * 1.13f),
+            Offset(notchX + 2.dp.toPx(), y + min(depth, lip * 1.65f)), 1.dp.toPx(), StrokeCap.Round)
     }
-    drawLine(
-        color = Color(0xFFB97843).copy(alpha = 0.8f),
-        start = Offset(platform.x + 12f, platform.y + 17f),
-        end = Offset(platform.x + platform.width - 12f, platform.y + 17f),
-        strokeWidth = 3f
-    )
-}
-
-private fun DrawScope.drawBirdObstacle(bird: PlatformState, roundAge: Float) {
-    if (bird.x + bird.width < 0f || bird.x > size.width) {
-        return
-    }
-    val flap = sin(roundAge * 12f + bird.id) * bird.height * 0.23f
-    val center = Offset(bird.x + bird.width / 2f, bird.y + bird.height / 2f)
-    val bodyColor = Color(0xFF5B4BC4)
-    val wingColor = Color(0xFF8B7DE5)
-    drawOval(
-        color = bodyColor,
-        topLeft = Offset(bird.x + bird.width * 0.18f, bird.y + bird.height * 0.18f),
-        size = Size(bird.width * 0.66f, bird.height * 0.64f)
-    )
-    val leftWing = Path().apply {
-        moveTo(center.x - bird.width * 0.08f, center.y)
-        quadraticTo(
-            bird.x + bird.width * 0.08f,
-            bird.y - flap,
-            bird.x + bird.width * 0.04f,
-            bird.y + bird.height * 0.12f
-        )
-        quadraticTo(
-            bird.x + bird.width * 0.25f,
-            bird.y + bird.height * 0.35f,
-            center.x - bird.width * 0.08f,
-            center.y
-        )
-        close()
-    }
-    val rightWing = Path().apply {
-        moveTo(center.x + bird.width * 0.08f, center.y)
-        quadraticTo(
-            bird.x + bird.width * 0.92f,
-            bird.y + flap,
-            bird.x + bird.width * 0.96f,
-            bird.y + bird.height * 0.12f
-        )
-        quadraticTo(
-            bird.x + bird.width * 0.75f,
-            bird.y + bird.height * 0.35f,
-            center.x + bird.width * 0.08f,
-            center.y
-        )
-        close()
-    }
-    drawPath(leftWing, wingColor)
-    drawPath(rightWing, wingColor)
-    drawCircle(Color.White, bird.height * 0.12f, center + Offset(bird.width * 0.18f, -bird.height * 0.12f))
-    drawCircle(Ink, bird.height * 0.055f, center + Offset(bird.width * 0.2f, -bird.height * 0.12f))
-    val beak = Path().apply {
-        moveTo(bird.x + bird.width * 0.84f, center.y)
-        lineTo(bird.x + bird.width, center.y + bird.height * 0.1f)
-        lineTo(bird.x + bird.width * 0.84f, center.y + bird.height * 0.18f)
-        close()
-    }
-    drawPath(beak, Color(0xFFFFC857))
-}
-
-private fun DrawScope.drawBeeObstacle(bee: PlatformState, roundAge: Float) {
-    if (bee.x + bee.width < 0f || bee.x > size.width) return
-    val bob = sin(roundAge * 9f + bee.id) * bee.height * 0.08f
-    val center = Offset(bee.x + bee.width / 2f, bee.y + bee.height / 2f + bob)
-    val wingLift = sin(roundAge * 22f + bee.id) * bee.height * 0.12f
-    drawOval(
-        Color.White.copy(alpha = 0.78f),
-        center - Offset(bee.width * 0.28f, bee.height * 0.48f + wingLift),
-        Size(bee.width * 0.32f, bee.height * 0.46f)
-    )
-    drawOval(
-        Color.White.copy(alpha = 0.78f),
-        center + Offset(bee.width * 0.02f, -bee.height * 0.48f - wingLift),
-        Size(bee.width * 0.32f, bee.height * 0.46f)
-    )
-    drawOval(
-        Color(0xFFFFC928),
-        center - Offset(bee.width * 0.34f, bee.height * 0.24f),
-        Size(bee.width * 0.68f, bee.height * 0.48f)
-    )
-    repeat(3) { stripe ->
-        drawLine(
-            Ink,
-            Offset(center.x - bee.width * 0.14f + stripe * bee.width * 0.14f, center.y - bee.height * 0.2f),
-            Offset(center.x - bee.width * 0.14f + stripe * bee.width * 0.14f, center.y + bee.height * 0.2f),
-            bee.width * 0.06f,
-            StrokeCap.Round
-        )
-    }
-    drawCircle(Ink, bee.height * 0.055f, center + Offset(bee.width * 0.22f, -bee.height * 0.07f))
-}
-
-private fun DrawScope.drawBatObstacle(bat: PlatformState, roundAge: Float) {
-    if (bat.x + bat.width < 0f || bat.x > size.width) return
-    val center = Offset(bat.x + bat.width / 2f, bat.y + bat.height / 2f)
-    val flap = sin(roundAge * 11f + bat.id) * bat.height * 0.28f
-    val wingColor = Color(0xFF513A79)
-    val leftWing = Path().apply {
-        moveTo(center.x, center.y)
-        cubicTo(
-            bat.x + bat.width * 0.3f, bat.y + flap,
-            bat.x + bat.width * 0.08f, bat.y + bat.height * 0.12f,
-            bat.x, bat.y + bat.height * 0.55f
-        )
-        quadraticTo(bat.x + bat.width * 0.24f, bat.y + bat.height * 0.42f, center.x, center.y)
-        close()
-    }
-    val rightWing = Path().apply {
-        moveTo(center.x, center.y)
-        cubicTo(
-            bat.x + bat.width * 0.7f, bat.y - flap,
-            bat.x + bat.width * 0.92f, bat.y + bat.height * 0.12f,
-            bat.x + bat.width, bat.y + bat.height * 0.55f
-        )
-        quadraticTo(bat.x + bat.width * 0.76f, bat.y + bat.height * 0.42f, center.x, center.y)
-        close()
-    }
-    drawPath(leftWing, wingColor)
-    drawPath(rightWing, wingColor)
-    drawOval(
-        Color(0xFF34244F),
-        center - Offset(bat.width * 0.14f, bat.height * 0.28f),
-        Size(bat.width * 0.28f, bat.height * 0.56f)
-    )
-    drawCircle(Color(0xFFFFD166), bat.height * 0.045f, center + Offset(-bat.width * 0.05f, -bat.height * 0.08f))
-    drawCircle(Color(0xFFFFD166), bat.height * 0.045f, center + Offset(bat.width * 0.05f, -bat.height * 0.08f))
-}
-
-private fun DrawScope.drawFireflyObstacle(firefly: PlatformState, roundAge: Float) {
-    if (firefly.x + firefly.width < 0f || firefly.x > size.width) return
-    val pulse = 0.65f + sin(roundAge * 7f + firefly.id) * 0.25f
-    val center = Offset(
-        firefly.x + firefly.width / 2f,
-        firefly.y + firefly.height / 2f + sin(roundAge * 5f + firefly.id) * firefly.height * 0.12f
-    )
-    drawCircle(Color(0xFFFFF176).copy(alpha = 0.12f * pulse), firefly.width * 0.7f, center)
-    drawCircle(Color(0xFFFFE04B).copy(alpha = 0.3f * pulse), firefly.width * 0.45f, center)
-    drawOval(
-        Color(0xFF213A3A),
-        center - Offset(firefly.width * 0.22f, firefly.height * 0.24f),
-        Size(firefly.width * 0.44f, firefly.height * 0.48f)
-    )
-    drawOval(
-        Color(0xFFFFF176),
-        center + Offset(-firefly.width * 0.16f, firefly.height * 0.03f),
-        Size(firefly.width * 0.32f, firefly.height * 0.23f)
-    )
-    val wing = Color(0xFFD8F8FF).copy(alpha = 0.72f)
-    drawOval(wing, center + Offset(-firefly.width * 0.38f, -firefly.height * 0.28f), Size(firefly.width * 0.32f, firefly.height * 0.34f))
-    drawOval(wing, center + Offset(firefly.width * 0.06f, -firefly.height * 0.28f), Size(firefly.width * 0.32f, firefly.height * 0.34f))
 }
 
 @Composable
 private fun PauseOverlay(onResume: () -> Unit, onMenu: () -> Unit) {
-    CenterOverlay("PAUSED", "Your hop is waiting.") { compact ->
+    CenterOverlay(gameText("DURAKLATILDI", "PAUSED"), gameText("Sıradaki zıplayış seni bekliyor.", "Your hop is waiting.")) { compact ->
         if (compact) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PrimaryButton("RESUME", onResume, compact = true, modifier = Modifier.weight(1f))
-                SecondaryButton(gameText("ANA MENÜ", "MAIN MENU"), onMenu, compact = true, modifier = Modifier.weight(1f))
+                PrimaryButton(gameText("DEVAM ET", "RESUME"), onResume, compact = true, modifier = Modifier.weight(1f))
+                SecondaryButton(gameText("ANA MENÜ", "MAIN MENU"), onMenu, compact = true, modifier = Modifier.weight(1f), dark = true)
             }
         } else {
-            PrimaryButton("RESUME", onResume)
+            PrimaryButton(gameText("DEVAM ET", "RESUME"), onResume)
             Spacer(Modifier.height(8.dp))
-            SecondaryButton(gameText("ANA MENÜ", "MAIN MENU"), onMenu)
+            SecondaryButton(gameText("ANA MENÜ", "MAIN MENU"), onMenu, dark = true)
         }
     }
 }
@@ -1163,39 +1080,62 @@ private fun GameOverOverlay(
     continueMessage: String?,
     onContinue: () -> Unit,
     onRestart: () -> Unit,
-    onMenu: () -> Unit
+    onMenu: () -> Unit,
+    onShare: (() -> Unit)? = null
 ) {
     var actionsReady by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { delay(650); actionsReady = true }
-    CenterOverlay(if (timedOut) gameText("SÜRE TAMAMLANDI!", "TIME COMPLETE!") else if (score > previousBest) gameText("YENİ REKOR!", "NEW PERSONAL BEST!") else gameText("GÜZEL DENEME!", "NICE TRY!"), gameText("Puan  $score     Rekor  $highScore", "Score  $score     Best  $highScore")) {
-        Text(if (score > previousBest) gameText("Rekorunu yükselttin. Daha ilerisine hazır mısın?", "You raised the bar. Ready to go higher?")
-            else gameText("Her denemede ritmini buluyorsun. Rekora ${previousBest - score + 1} puan kaldı.", "Find your rhythm with every try. ${previousBest - score + 1} points to your record."),
-            color = DeepGreen, textAlign = TextAlign.Center, fontWeight = FontWeight.Bold)
+    val headline = when {
+        score > previousBest -> gameText("Yeni rekor!", "New personal best!")
+        timedOut -> gameText("Süre tamamlandı", "Time complete")
+        else -> gameText("Tur tamamlandı", "Run complete")
+    }
+    CenterOverlay(headline, gameText("HER ZIPLAYIŞ SAYILIR", "EVERY HOP COUNTS")) {
+        Row(Modifier.fillMaxWidth().background(Color(0xFF24433B), RoundedCornerShape(16.dp)).padding(10.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly) {
+            ScoreChip(gameText("TUR PUANI", "RUN SCORE"), score.toString(), Cream, Modifier.weight(1f))
+            ScoreChip(gameText("REKOR", "BEST"), highScore.toString(), Lime, Modifier.weight(1f))
+        }
         Spacer(Modifier.height(8.dp))
-        Text(if (score >= dailyTarget) "Daily goal reached!" else "Today's goal: $dailyTarget points",
-            color = Ink, fontSize = 13.sp)
-        Text(competitionSummary, color = DeepGreen, fontSize = 11.sp, textAlign = TextAlign.Center)
-        Text(dailyTaskSummary, color = DeepGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        if (runStars > 0) {
-            Text(gameText("Tur ödülü", "Run reward") + " • ${runStars * if (starsDoubled) 2 else 1} ★", color = DeepGreen)
-            if (!starsDoubled) {
-                PrimaryButton(gameText("REKLAM İZLE • ${runStars * 2} ★ AL", "WATCH AD • GET ${runStars * 2} ★"), onDoubleStars,
-                    enabled = starRewardReady && !busy && actionsReady)
-                Text(gameText("Görünüm açmak için. Puanın değişmez. Bu turu tamamlar.", "For appearances. Score stays the same. Finishes this run."), color = DeepGreen, fontSize = 11.sp)
+        Text(if (score >= dailyTarget) gameText("Günlük hedef tamamlandı!", "Daily goal reached!")
+            else gameText("Günlük hedef: $dailyTarget puan", "Daily goal: $dailyTarget points"),
+            color = Cream, fontSize = 13.sp, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(9.dp))
+        PrimaryButton(gameText("TEKRAR OYNA", "ONE MORE TRY"), onRestart, enabled = !busy && actionsReady)
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            TextButton(onClick = onMenu, enabled = !busy && actionsReady) {
+                Text(gameText("ANA MENÜ", "MAIN MENU"), color = Cream)
+            }
+            if (onShare != null) {
+                TextButton(onClick = onShare, enabled = !busy && actionsReady) {
+                    Text(gameText("SKORU PAYLAŞ", "SHARE SCORE"), color = Lime)
+                }
             }
         }
-        Spacer(Modifier.height(16.dp))
         if (showContinue) {
-            PrimaryButton(if (continueReady) "WATCH AD • CONTINUE ONCE" else "PREPARING CONTINUE AD…", onContinue,
-                enabled = continueReady && !busy && actionsReady)
-            Text("Keep your score • 3-second shield • once per run", color = DeepGreen, fontSize = 11.sp,
-                textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 8.dp))
-            continueMessage?.let { Text(it, color = Ink, fontSize = 11.sp, textAlign = TextAlign.Center) }
             Spacer(Modifier.height(8.dp))
+            SecondaryButton(
+                if (continueReady) gameText("REKLAM İZLE • DEVAM ET", "WATCH AD • CONTINUE ONCE")
+                else gameText("DEVAM REKLAMI HAZIRLANIYOR…", "PREPARING CONTINUE AD…"),
+                onContinue, enabled = continueReady && !busy && actionsReady, dark = true)
+            Text(gameText("Puanı koru • 3 saniye kalkan • Turda bir kez", "Keep score • 3-second shield • Once per run"),
+                color = Cream.copy(alpha = .75f), fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 4.dp))
+            continueMessage?.let { Text(it, color = Cream, fontSize = 11.sp, textAlign = TextAlign.Center) }
         }
-        PrimaryButton(gameText("TEKRAR OYNA", "ONE MORE TRY"), onRestart, enabled = !busy && actionsReady)
-        Spacer(Modifier.height(8.dp))
-        SecondaryButton(gameText("ANA MENÜ", "MAIN MENU"), onMenu, enabled = !busy && actionsReady)
+        if (runStars > 0) {
+            Spacer(Modifier.height(8.dp))
+            Text(gameText("Tur ödülü", "Run reward") + " • ${runStars * if (starsDoubled) 2 else 1} ★", color = Lime)
+            if (!starsDoubled) {
+                SecondaryButton(gameText("REKLAM İZLE • ${runStars * 2} ★ AL", "WATCH AD • GET ${runStars * 2} ★"),
+                    onDoubleStars, enabled = starRewardReady && !busy && actionsReady, dark = true)
+                Text(gameText("Bu turu bitirir; puanın değişmez.", "Finishes the run; score stays the same."),
+                    color = Cream.copy(alpha = .72f), fontSize = 11.sp, textAlign = TextAlign.Center)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(dailyTaskSummary, color = Lime, fontSize = 11.sp, textAlign = TextAlign.Center)
+        Text(competitionSummary, color = Cream.copy(alpha = .72f), fontSize = 11.sp, textAlign = TextAlign.Center)
     }
 }
 
@@ -1212,8 +1152,9 @@ private fun CenterOverlay(
         val compact = maxHeight < 300.dp
         Card(
             modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(if (compact) 8.dp else 28.dp),
-            colors = CardDefaults.cardColors(containerColor = Cream),
-            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF112D29)),
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, Color(0xFF47685A)),
             elevation = CardDefaults.cardElevation(defaultElevation = 12.dp)
         ) {
             Column(
@@ -1222,12 +1163,12 @@ private fun CenterOverlay(
             ) {
                 Text(
                     title,
-                    color = DeepGreen,
+                    color = Cream,
                     fontSize = if (compact) 22.sp else 31.sp,
                     fontWeight = FontWeight.Black,
                     textAlign = TextAlign.Center
                 )
-                Text(subtitle, color = Ink.copy(alpha = 0.78f), fontWeight = FontWeight.SemiBold,
+                Text(subtitle, color = Lime.copy(alpha = .84f), textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold,
                     fontSize = if (compact) 12.sp else 14.sp)
                 Spacer(Modifier.height(if (compact) 10.dp else 22.dp))
                 actions(compact)
@@ -1242,7 +1183,6 @@ private fun ScenicBackground(content: @Composable BoxScope.() -> Unit) {
         Canvas(Modifier.fillMaxSize()) {
             drawSky()
             drawHills()
-            drawClouds(1f)
             drawGrassPlatform(
                 PlatformState(
                     id = 0,
@@ -1250,8 +1190,7 @@ private fun ScenicBackground(content: @Composable BoxScope.() -> Unit) {
                     y = size.height * 0.91f,
                     width = size.width + 40f,
                     height = size.height * 0.12f
-                ),
-                roundAge = 0f
+                )
             )
         }
         content()
@@ -1277,14 +1216,14 @@ private fun PrimaryButton(text: String, onClick: () -> Unit, enabled: Boolean = 
         enabled = enabled,
         modifier = modifier
             .fillMaxWidth()
-            .height(if (compact) 44.dp else 58.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = DeepGreen, contentColor = Color.White),
+            .heightIn(min = if (compact) 48.dp else 55.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Lime, contentColor = Ink),
         shape = RoundedCornerShape(22.dp),
         elevation = ButtonDefaults.buttonElevation(
-            defaultElevation = 8.dp,
+            defaultElevation = 2.dp,
             pressedElevation = 2.dp,
-            focusedElevation = 8.dp,
-            hoveredElevation = 10.dp
+            focusedElevation = 3.dp,
+            hoveredElevation = 4.dp
         )
     ) {
         Text(text, fontSize = if (compact) 14.sp else 18.sp, fontWeight = FontWeight.Black)
@@ -1309,14 +1248,16 @@ private fun MenuTextButton(text: String, onClick: () -> Unit, color: Color = Ink
 }
 
 @Composable
-private fun SecondaryButton(text: String, onClick: () -> Unit, enabled: Boolean = true, compact: Boolean = false, modifier: Modifier = Modifier) {
+private fun SecondaryButton(text: String, onClick: () -> Unit, enabled: Boolean = true, compact: Boolean = false, modifier: Modifier = Modifier, dark: Boolean = false) {
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.fillMaxWidth().height(if (compact) 44.dp else 50.dp),
-        shape = RoundedCornerShape(18.dp)
+        modifier = modifier.fillMaxWidth().heightIn(min = if (compact) 48.dp else 50.dp),
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = if (dark) Cream else Ink),
+        border = BorderStroke(1.dp, (if (dark) Cream else Ink).copy(alpha = if (enabled) .36f else .16f))
     ) {
-        Text(text, color = Ink, fontWeight = FontWeight.Bold, fontSize = if (compact) 12.sp else 14.sp)
+        Text(text, textAlign = TextAlign.Center, fontWeight = FontWeight.Bold, fontSize = if (compact) 12.sp else 14.sp)
     }
 }
 
@@ -1359,8 +1300,8 @@ private fun SoundToggle(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun BannerPanel(activity: MainActivity?) {
-    if (activity == null) return
+internal fun BannerPanel(activity: MainActivity?) {
+    if (activity == null || !activity.adsReady) return
     Box(
         modifier = Modifier.fillMaxWidth().height(58.dp).background(Ink),
         contentAlignment = Alignment.Center

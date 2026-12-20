@@ -8,8 +8,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateListOf
 import com.google.android.gms.games.PlayGames
 import com.google.android.gms.games.leaderboard.LeaderboardVariant
+
+internal data class DailyRank(val rank: Long, val name: String, val score: Long)
 
 /** Google owns authentication and the real worldwide leaderboard UI. */
 internal class PlayGamesCompetition(private val activity: ComponentActivity) {
@@ -24,6 +27,12 @@ internal class PlayGamesCompetition(private val activity: ComponentActivity) {
     var busy by mutableStateOf(false); private set
     var playerName by mutableStateOf(""); private set
     var message by mutableStateOf<String?>(null); private set
+    val dailyRanks = mutableStateListOf<DailyRank>()
+    var dailyMode by mutableStateOf<GameMode?>(null); private set
+    var dailyLoading by mutableStateOf(false); private set
+    var dailyError by mutableStateOf(false); private set
+    var ownDailyRank by mutableStateOf<Long?>(null); private set
+    private var dailyRequest = 0
     private var playerId: String? = null
     private var refreshing = false
     private var joinRequested = false
@@ -41,7 +50,52 @@ internal class PlayGamesCompetition(private val activity: ComponentActivity) {
         joinRequested = false
         enabled = false
         progress.competitionEnabled = false
+        clearDaily()
         message = gameText("Misafir modu • rekorların bu cihazda saklanır.", "Guest mode • records stay on this device.")
+    }
+
+    private fun clearDaily() {
+        dailyRequest++
+        dailyMode = null
+        dailyRanks.clear()
+        ownDailyRank = null
+        dailyLoading = false
+        dailyError = false
+    }
+
+    fun loadDailyRanking(mode: GameMode) {
+        clearDaily()
+        if (!enabled || !authenticated || !readyFor(mode)) return
+        val request = dailyRequest
+        dailyMode = mode
+        dailyLoading = true
+        val board = config.boards.getValue(mode)
+        val client = PlayGames.getLeaderboardsClient(activity)
+        client.loadTopScores(board, LeaderboardVariant.TIME_SPAN_DAILY,
+            LeaderboardVariant.COLLECTION_PUBLIC, 3, true)
+            .addOnSuccessListener { result ->
+                val scores = result.get()
+                try {
+                    if (request == dailyRequest && scores != null) {
+                        dailyRanks.addAll((0 until scores.scores.count).map { index ->
+                            val entry = scores.scores.get(index)
+                            DailyRank(entry.rank, entry.scoreHolderDisplayName, entry.rawScore)
+                        })
+                    }
+                } finally {
+                    scores?.release()
+                    if (request == dailyRequest) dailyLoading = false
+                }
+            }.addOnFailureListener {
+                if (request == dailyRequest) { dailyLoading = false; dailyError = true }
+            }
+        client.loadCurrentPlayerLeaderboardScore(board, LeaderboardVariant.TIME_SPAN_DAILY,
+            LeaderboardVariant.COLLECTION_PUBLIC)
+            .addOnSuccessListener { result ->
+                if (request == dailyRequest) {
+                    ownDailyRank = result.get()?.rank?.takeIf { it > 0 }
+                }
+            }
     }
     fun join() {
         if (!configured) { unavailable(); return }
@@ -53,7 +107,7 @@ internal class PlayGamesCompetition(private val activity: ComponentActivity) {
             .addOnSuccessListener { result ->
                 if (result.isAuthenticated) loadPlayer()
                 else { busy = false; joinRequested = false; signInFailed() }
-            }.addOnFailureListener { busy = false; joinRequested = false; signInFailed() }
+            }.addOnFailureListener { error -> busy = false; joinRequested = false; signInFailed(error) }
     }
     fun refresh() {
         if (!configured || refreshing || busy || activity.isDestroyed) return
@@ -80,7 +134,9 @@ internal class PlayGamesCompetition(private val activity: ComponentActivity) {
                     joinRequested = false
                 }
                 flush()
-            }.addOnFailureListener { busy = false; authenticated = false; playerId = null; joinRequested = false; signInFailed() }
+            }.addOnFailureListener { error ->
+                busy = false; authenticated = false; playerId = null; joinRequested = false; signInFailed(error)
+            }
     }
     fun openLeaderboard(mode: GameMode, timeSpan: Int = LeaderboardVariant.TIME_SPAN_ALL_TIME) {
         if (!readyFor(mode)) { unavailable(); return }
@@ -108,7 +164,7 @@ internal class PlayGamesCompetition(private val activity: ComponentActivity) {
     private fun flush() {
         val owner = playerId ?: return
         if (!authenticated || !enabled) return
-        for (mode in GameMode.entries) {
+        for (mode in listOf(GameMode.CLASSIC)) {
             if (!readyFor(mode) || mode in submitting) continue
             val score = progress.pendingRankedScore(owner, mode) ?: continue
             val submittedDay = CompetitionPolicy.leaderboardDay(System.currentTimeMillis())
@@ -118,6 +174,7 @@ internal class PlayGamesCompetition(private val activity: ComponentActivity) {
                     progress.ackRankedScore(owner, mode, score, submittedDay)
                     submitting -= mode
                     message = gameText("Skorun dünya sıralamasına gönderildi!", "Your score was submitted to the world rankings!")
+                    if (dailyMode == mode && playerId == owner) loadDailyRanking(mode)
                     // A higher result may have been queued while this request ran.
                     if (playerId == owner && progress.pendingRankedScore(owner, mode) != null) flush()
                 }.addOnFailureListener {
@@ -127,5 +184,10 @@ internal class PlayGamesCompetition(private val activity: ComponentActivity) {
         }
     }
     private fun unavailable() { message = gameText("Çevrim içi rekabet henüz etkin değil. Misafir olarak oynayabilirsin.", "Online competition is not active yet. You can play as a guest.") }
-    private fun signInFailed() { message = gameText("Play Games bağlantısı kurulamadı. Misafir olarak devam edebilir veya tekrar deneyebilirsin.", "Could not connect to Play Games. Continue as a guest or retry.") }
+    private fun signInFailed(error: Exception? = null) {
+        val code = (error as? ApiException)?.statusCode
+        Log.w("TapToFlipGames", "Play Games sign in failed, status=$code", error)
+        message = gameText("Play Games bağlantısı kurulamadı. Tekrar deneyebilir veya misafir olarak oynayabilirsin.",
+            "Could not connect to Play Games. Retry or continue as a guest.") + (code?.let { " ($it)" } ?: "")
+    }
 }
