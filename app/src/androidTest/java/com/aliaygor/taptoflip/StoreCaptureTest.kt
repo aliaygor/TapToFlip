@@ -14,7 +14,7 @@ class StoreCaptureTest {
     @Test fun captureGameplay() {
         compose.runOnUiThread { PlayerProgress(compose.activity).tutorialSeen = true }
         compose.mainClock.autoAdvance = false
-        compose.onNodeWithText("LET'S PLAY").performScrollTo().performClick()
+        compose.onNodeWithText(gameText("OYNA", "LET'S PLAY")).performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(4500)
         Thread.sleep(300)
         compose.onNodeWithTag("gameplay-scene").performTouchInput { click() }

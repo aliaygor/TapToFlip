@@ -16,7 +16,7 @@ import org.junit.Test
 class HomeLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
     @Test fun playAndRankingsAreVisibleWithoutScrolling() {
-        compose.onNodeWithText("LET'S PLAY").assertIsDisplayed()
+        compose.onNodeWithText(gameText("OYNA", "LET'S PLAY")).assertIsDisplayed()
         compose.onNodeWithText(gameText("SIRALAMA", "RANKINGS")).assertIsDisplayed()
         compose.onNodeWithText(gameText("Hesap", "Account")).assertIsDisplayed().performClick()
         compose.onNodeWithText("Google Play Games", useUnmergedTree = true).assertIsDisplayed()

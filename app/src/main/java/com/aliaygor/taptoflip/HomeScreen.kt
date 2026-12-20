@@ -2,6 +2,8 @@ package com.aliaygor.taptoflip
 
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,7 +16,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -26,10 +34,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val Night = Color(0xFF0B1721)
-private val Panel = Color(0xFF162B35)
-private val Accent = Color(0xFFCBF578)
-private val Muted = Color(0xFFB2C6CC)
+private val Night = Color(0xFF0C2020)
+private val Panel = Color(0xFF173531)
+private val Accent = Color(0xFFDDF487)
+private val Muted = Color(0xFFB6CDC3)
 
 @Composable
 internal fun HomeScreen(
@@ -62,101 +70,120 @@ internal fun HomeScreen(
     val lift by float.animateFloat(0f, -10f,
         infiniteRepeatable(tween(2200, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "lift")
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Night, Color(0xFF12302E))))) {
-        val compact = maxHeight < 500.dp
+    BoxWithConstraints(Modifier.fillMaxSize().background(Night)) {
+        val compact = maxHeight < 650.dp
         Column(
-            Modifier.align(Alignment.TopCenter).widthIn(max = 480.dp).fillMaxSize()
-                .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 16.dp)
+            Modifier.align(Alignment.TopCenter).widthIn(max = 520.dp).fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = if (compact) 8.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically) {
-                Column {
-                    Text("TAP TO FLIP", color = Color.White, fontWeight = FontWeight.Black,
-                        fontSize = 15.sp, letterSpacing = 2.sp)
-                    Text("THE ONE-TAP CHALLENGE", color = Muted, fontSize = 9.sp, letterSpacing = 1.sp)
-                }
+                Text("TAP / TO / FLIP", color = Accent, fontWeight = FontWeight.Black,
+                    fontSize = 12.sp, letterSpacing = 1.2.sp)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (competition != null) {
-                        TextButton(onClick = { showAccount = true }, contentPadding = PaddingValues(8.dp)) {
-                            AccountIcon(Modifier.size(20.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text(gameText("Hesap", "Account"), color = Color.White, fontSize = 11.sp)
+                        TextButton(onClick = { showAccount = true }, modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text(gameText("Hesap", "Account"), color = Muted, fontSize = 12.sp)
                         }
                     }
-                    FilledTonalButton(onClick = { onToggleSound(!soundEnabled) },
-                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = Panel, contentColor = Color.White),
-                    contentPadding = PaddingValues(horizontal = 14.dp),
-                    modifier = Modifier.semantics { contentDescription = if (soundEnabled) "Turn sound off" else "Turn sound on" }) {
-                    Text(if (soundEnabled) gameText("SES AÇIK", "SOUND ON") else gameText("SES KAPALI", "SOUND OFF"), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { onToggleSound(!soundEnabled) },
+                        modifier = Modifier.heightIn(min = 48.dp).semantics {
+                            contentDescription = if (soundEnabled) gameText("Sesi kapat", "Turn sound off") else gameText("Sesi aç", "Turn sound on")
+                        }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text(if (soundEnabled) gameText("Ses: Açık", "Sound: On") else gameText("Ses: Kapalı", "Sound: Off"),
+                            color = if (soundEnabled) Accent else Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
-            Box(Modifier.size(if (compact) 64.dp else 96.dp), contentAlignment = Alignment.Center) {
-                Image(styledFrogBitmap(frog, style), "Tap to Flip frog", Modifier.fillMaxSize().graphicsLayer { translationY = lift }, contentScale = ContentScale.Fit, colorFilter = style.filter())
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xFF214B3B), Color(0xFF17352F), Color(0xFF132D29))))
+            ) {
+                Canvas(Modifier.matchParentSize()) {
+                    val origin = Offset(size.width * .80f, size.height * .74f)
+                    repeat(4) { i ->
+                        val w = size.width * (.12f + i * .087f)
+                        val h = size.height * (.065f + i * .036f)
+                        drawOval(Accent.copy(alpha = .20f - i * .035f), Offset(origin.x - w, origin.y - h),
+                            Size(w * 2f, h * 2f), style = Stroke(width = 1.dp.toPx()))
+                    }
+                    val glow = Offset(size.width * .83f, size.height * .35f)
+                    drawCircle(Brush.radialGradient(listOf(Accent.copy(alpha = .16f), Color.Transparent), glow, size.height * .76f),
+                        size.height * .76f, glow)
+                    repeat(8) { i ->
+                        val pt = Offset(size.width * (.55f + (i * 17 % 42) / 100f), size.height * (.12f + (i * 23 % 68) / 100f))
+                        drawCircle(Accent.copy(alpha = .4f), (1 + i % 2).dp.toPx(), pt)
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1.05f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(gameText("TEK DOKUNUŞ", "ONE-TAP ARCADE"), color = Accent, fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                        Text("TapToFlip", color = Color(0xFFF1F9E9), fontSize = if (compact) 30.sp else 36.sp,
+                            lineHeight = if (compact) 31.sp else 37.sp, fontWeight = FontWeight.Black)
+                        Text(gameText("Zıpla, sıyrıl, rekorunu kır.", "Hop, dodge, beat your best."),
+                            color = Muted, fontSize = 12.sp, lineHeight = 16.sp)
+                    }
+                    Image(styledFrogBitmap(frog, style), null,
+                        Modifier.weight(.95f).height(if (compact) 70.dp else 94.dp).graphicsLayer { translationY = lift * .5f },
+                        contentScale = ContentScale.Fit, colorFilter = style.filter())
+                }
             }
-            Text(gameText("Ritmini bul. Rekorunu geç.", "Find your rhythm. Beat your best."), color = Muted, fontSize = 14.sp)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(GameMode.CLASSIC, GameMode.TIME_ATTACK).forEach { item ->
-                    FilterChip(selected = mode == item, onClick = { mode = item; progress.selectedMode = item; Telemetry.emit("game_mode_selected", "mode" to item) },
-                        label = { Text(when (item) { GameMode.CLASSIC -> gameText("Sonsuz koşu", "Endless run"); GameMode.TIME_ATTACK -> gameText("60 saniye yarış", "60-second race"); GameMode.SURVIVAL -> gameText("Hayatta kal", "Survival") }, fontSize = 11.sp) })
-                }
-            }
-            Text(if (mode == GameMode.CLASSIC)
-                gameText("Süre sınırı yok. Engellerden kaç, dayanabildiğin kadar puan topla.", "No time limit. Dodge obstacles and score as long as you can.")
-                else gameText("60 saniyede en yüksek puanı topla. Çarpışırsan tur erken biter.", "Score as much as you can in 60 seconds. A collision ends your run early."),
-                color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                HomeStat("PERSONAL BEST", best, Modifier.weight(1f), Accent)
-                HomeStat("TODAY'S BEST", today, Modifier.weight(1f), Color.White)
-            }
-            Surface(onClick = onStart, shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.fillMaxWidth().height(64.dp), color = Accent) {
-                Row(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Accent, Color(0xFF91EAAF))))
-                    .padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column {
-                        Text("LET'S PLAY", color = Night, fontSize = 19.sp, fontWeight = FontWeight.Black)
-                        Text(if (best > 0) "Next record: ${best + 1}" else "Tap. Dodge. Find your rhythm.",
-                            color = Night.copy(alpha = 0.72f), fontSize = 11.sp)
+                    val active = mode == item
+                    val shape = RoundedCornerShape(15.dp)
+                    val endless = item == GameMode.CLASSIC
+                    val tint = if (endless) Accent else Color(0xFFFFCE87)
+                    Column(Modifier.weight(1f).clip(shape)
+                        .background(if (active) tint.copy(alpha = .13f) else Panel)
+                        .border(1.dp, if (active) tint else Color(0xFF35524A), shape)
+                        .selectable(active, role = Role.RadioButton, onClick = {
+                            mode = item; progress.selectedMode = item; Telemetry.emit("game_mode_selected", "mode" to item)
+                        }).heightIn(min = 52.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.Center) {
+                        Text(if (endless) gameText("Sonsuz koşu", "Endless run") else gameText("60 saniye yarış", "60-second race"),
+                            fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(if (endless) gameText("Süre sınırı yok", "No time limit") else gameText("Süreye karşı", "Against the clock"),
+                            fontSize = 11.sp, color = if (active) tint else Muted)
                     }
-                    Text("→", color = Night, fontSize = 28.sp)
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                HomeSecondary(gameText("SIRALAMA", "RANKINGS"), Modifier.weight(1f)) { showAccount = true }
+            Surface(onClick = onStart, shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp).testTag("home-play"), color = Accent) {
+                Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Accent, Color(0xFFB4E9A3))))
+                    .padding(horizontal = 17.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.weight(1f)) {
+                        Text(gameText("OYNA", "LET'S PLAY"), color = Night, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                        Text(if (competition?.enabled == true && competition.authenticated && competition.readyFor(mode))
+                            gameText("Sıralamalı tura başla", "Start a ranked run")
+                            else gameText("Misafir olarak hemen başla", "Start immediately as a guest"),
+                            color = Night.copy(alpha = .82f), fontSize = 12.sp)
+                    }
+                    Text("→", color = Night, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HomeStat(gameText("KİŞİSEL REKOR", "PERSONAL BEST"), best, Modifier.weight(1f), Accent)
+                HomeStat(gameText("BUGÜNÜN REKORU", "TODAY'S BEST"), today, Modifier.weight(1f), Color.White)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (competition != null) HomeSecondary(gameText("SIRALAMA", "RANKINGS"), Modifier.weight(1f)) { showAccount = true }
                 HomeSecondary(gameText("REKORLARIM", "MY RECORDS"), Modifier.weight(1f)) { showScores = true }
             }
-            if (competition != null) {
-                Surface(onClick = { showAccount = true }, color = Panel, shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PlayGamesIcon(Modifier.size(30.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(if (competition.enabled && competition.authenticated) competition.playerName
-                                else gameText("Google Play Games ile giriş", "Sign in with Google Play Games"),
-                                color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            Text(if (competition.enabled && competition.authenticated)
-                                gameText("Bağlı • Hesabını ve sıralamanı yönet", "Connected • Manage account and rankings")
-                                else gameText("Şu an misafirsin • Dünya sıralamasına katıl", "Playing as guest • Join the world rankings"),
-                                color = Muted, fontSize = 10.sp)
-                        }
-                        Text("›", color = Accent, fontSize = 26.sp)
-                    }
-                }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                HomeSecondary(gameText("Nasıl oynanır", "How to play"), Modifier.weight(1f), onHowToPlay)
+                HomeSecondary(gameText("Görevler", "Tasks") + " • ${progress.rewardStars} ★", Modifier.weight(1f)) { showTasks = true }
+                HomeSecondary(gameText("Kurbağa rengi", "Frog color"), Modifier.weight(1f)) { showAppearance = true }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                TextButton(onClick = onHowToPlay) { Text(gameText("Nasıl oynanır", "How to play"), fontSize = 11.sp) }
-                TextButton(onClick = { showTasks = true }) { Text(gameText("Görevler", "Tasks") + " • ${progress.rewardStars} ★", fontSize = 11.sp) }
-                TextButton(onClick = { showAppearance = true }) { Text(gameText("Kurbağa rengi", "Frog color"), fontSize = 11.sp) }
+                TextButton(onClick = onRate) { Text(gameText("Değerlendir", "Rate TapToFlip"), color = Muted, fontSize = 12.sp) }
+                TextButton(onClick = onShare) { Text(gameText("Arkadaşınla paylaş", "Share with a friend"), color = Muted, fontSize = 12.sp) }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TextButton(onClick = onRate) { Text(gameText("Google Play'de değerlendir", "Rate on Google Play"), color = Muted, fontSize = 11.sp) }
-                TextButton(onClick = onShare) { Text(gameText("Arkadaşınla paylaş", "Share with a friend"), color = Muted, fontSize = 11.sp) }
-            }
-            Text(gameText("Yorumların TapToFlip'i geliştirmemize yardımcı olur.", "Your feedback helps us improve TapToFlip."), color = Muted, fontSize = 10.sp, textAlign = TextAlign.Center)
         }
     }
             if (showAccount && competition != null) {
@@ -214,7 +241,7 @@ internal fun HomeScreen(
         AlertDialog(onDismissRequest = { showAppearance = false }, containerColor = Panel,
             title = { Text(gameText("Kurbağanı seç", "Choose your frog")) },
             text = { Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Image(styledFrogBitmap(frog, previewStyle), "Frog color preview", Modifier.size(120.dp), colorFilter = previewStyle.filter())
+                Image(styledFrogBitmap(frog, previewStyle), gameText("Kurbağa rengi önizlemesi", "Frog color preview"), Modifier.size(120.dp), colorFilter = previewStyle.filter())
                 unlockVersion
                 FrogStyle.entries.forEach { option ->
                     OutlinedButton(onClick = {
@@ -265,7 +292,7 @@ internal fun HomeScreen(
     }
     if (showScores) {
         AlertDialog(onDismissRequest = { showScores = false }, containerColor = Panel,
-            title = { Text("Your best hops", color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text(gameText("En iyi zıplayışların", "Your best hops"), color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text(gameText("Her modun kişisel rekoru", "Personal best by mode"), color = Muted, fontSize = 12.sp)
@@ -279,24 +306,24 @@ internal fun HomeScreen(
                         }
                     }
                 }
-            }, confirmButton = { TextButton(onClick = { showScores = false }) { Text("GOT IT", color = Accent) } })
+            }, confirmButton = { TextButton(onClick = { showScores = false }) { Text(gameText("TAMAM", "GOT IT"), color = Accent) } })
     }
 }
 
 @Composable
 private fun HomeStat(label: String, value: Int, modifier: Modifier, valueColor: Color) {
-    Column(modifier.background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(20.dp)).padding(16.dp)) {
+    Column(modifier.background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(20.dp)).padding(horizontal = 12.dp, vertical = 9.dp)) {
         Text(label, color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
-        Text(value.toString(), color = valueColor, fontSize = 30.sp, fontWeight = FontWeight.Black)
+        Text(value.toString(), color = valueColor, fontSize = 25.sp, fontWeight = FontWeight.Black)
     }
 }
 
 @Composable
 private fun HomeSecondary(text: String, modifier: Modifier, onClick: () -> Unit) {
-    OutlinedButton(onClick, modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(16.dp),
+    OutlinedButton(onClick, modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp), shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
         border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))) {
-        Text(text, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text(text, fontSize = 11.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
     }
 }
 
